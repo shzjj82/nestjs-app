@@ -249,7 +249,8 @@ export function ragContextAppendix(
   }
   const blocks = sources.map((item, index) => {
     const label = item.title || item.slug || `文档${index + 1}`;
-    return `### [${index + 1}] ${label}\n类型：${sourceKindLabel(item.sourceType)}\n定位：${sourcePlace(item)}\n${item.content}`;
+    const kind = sourceKindLabel(item.sourceType);
+    return `### [${index + 1}] ${label}\n类型：${kind}\n定位：${sourcePlace(item)}\n引用格式：（《${label}》，${kind}）\n${item.content}`;
   });
   return `【参考资料】\n${blocks.join('\n\n')}`;
 }

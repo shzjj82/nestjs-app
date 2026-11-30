@@ -1,4 +1,4 @@
-import { markWikiCitations } from '@app/common';
+import { completeParentheticalCitations, markWikiCitations } from '@app/common';
 
 describe('markWikiCitations', () => {
   const page = { title: '准备条件', sourceType: 'editorjs' };
@@ -8,6 +8,23 @@ describe('markWikiCitations', () => {
     const reply = '资质见（《准备条件》，页面正文），费用见（《项目相关》，Word）。';
     expect(markWikiCitations(reply, [page, word])).toBe(
       '资质见{{cite:0}}，费用见{{cite:1}}。',
+    );
+  });
+
+  it('缺类型的括号在读取时保持原文', () => {
+    expect(markWikiCitations('见（《虚拟 DOM》）。', [{ title: '虚拟 DOM', sourceType: 'editorjs' }])).toBe(
+      '见（《虚拟 DOM》）。',
+    );
+  });
+
+  it('历史数据把缺类型的括号补成规定格式', () => {
+    const sources = [{ title: '虚拟 DOM', sourceType: 'editorjs' }];
+    const fixed = completeParentheticalCitations('见（《虚拟 DOM》）。详见《虚拟 DOM》。', sources);
+    expect(fixed).toBe('见（《虚拟 DOM》，页面正文）。详见《虚拟 DOM》。');
+    expect(markWikiCitations(fixed, sources)).toBe('见{{cite:0}}。详见《虚拟 DOM》。');
+    expect(completeParentheticalCitations('（《项目相关》，Word）', [word])).toBe('（《项目相关》，Word）');
+    expect(completeParentheticalCitations('```\n（《虚拟 DOM》）\n```', sources)).toBe(
+      '```\n（《虚拟 DOM》）\n```',
     );
   });
 

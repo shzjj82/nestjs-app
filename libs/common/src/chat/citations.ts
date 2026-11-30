@@ -238,6 +238,55 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/** 只给一次性迁移用：把（《标题》）补成（《标题》，类型）。单独的书名号和已经带类型的不动。 */
+export function completeParentheticalCitations(text: string, sources: unknown): string {
+  if (!text.includes('《') || !Array.isArray(sources) || sources.length === 0) {
+    return text;
+  }
+  const rules = citationRules(sources);
+  if (!rules.length) {
+    return text;
+  }
+  return text
+    .split(/(```[\s\S]*?```)/g)
+    .map((part, index) => (index % 2 === 1 ? part : applyCitationRules(part, rules)))
+    .join('');
+}
+
+function citationRules(sources: unknown[]): Array<{ name: string; kind: string }> {
+  const rules: Array<{ name: string; kind: string }> = [];
+  const seen = new Set<string>();
+  for (const item of sources) {
+    const source = asSource(item);
+    if (!source) {
+      continue;
+    }
+    const kind = kindWords(source.sourceType ?? '')[0];
+    if (!kind) {
+      continue;
+    }
+    for (const name of namesOf(source)) {
+      if (seen.has(name)) {
+        continue;
+      }
+      seen.add(name);
+      rules.push({ name, kind });
+    }
+  }
+  return rules.sort((a, b) => b.name.length - a.name.length);
+}
+
+function applyCitationRules(text: string, rules: Array<{ name: string; kind: string }>): string {
+  let out = text;
+  for (const rule of rules) {
+    out = out.replace(
+      new RegExp(`[（(]\\s*《${escapeRegExp(rule.name)}》\\s*[）)]`, 'g'),
+      `（《${rule.name}》，${rule.kind}）`,
+    );
+  }
+  return out;
+}
+
 /** 把《标题》后面的裸网址收成 [标题](网址)。已经是 Markdown 链接的不动。 */
 export function linkifyBareCitations(text: string): string {
   if (!text.includes('http') || !text.includes('《')) {

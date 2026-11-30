@@ -122,6 +122,7 @@ describe('applyRagPolicy', () => {
     expect(policy.sources.map((item) => item.title)).toEqual(['正文']);
     expect(policy.context).toContain('### [1] 正文');
     expect(policy.context).toContain('类型：页面正文');
+    expect(policy.context).toContain('引用格式：（《正文》，页面正文）');
     expect(policy.context).toContain('定位：页面「正文」');
     expect(policy.context).toContain('正文的正文');
     expect(policy.context).not.toContain('弱标题');
