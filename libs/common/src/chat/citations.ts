@@ -1,7 +1,10 @@
 type CiteSource = {
+  docId?: string;
   title?: string;
   sourceName?: string;
   sourceType?: string;
+  sourceKey?: string;
+  imageUrl?: string;
 };
 
 type Hit = {
@@ -9,6 +12,28 @@ type Hit = {
   end: number;
   index: number;
 };
+
+/** 同一页面、同一文件只留一条，序号和编辑器看到的 sources 对齐。 */
+export function collapseWikiSources<T>(sources: T[] | null | undefined): T[] {
+  if (!Array.isArray(sources) || sources.length === 0) {
+    return [];
+  }
+  const out: T[] = [];
+  const seen = new Set<string>();
+  for (const item of sources) {
+    const source = asSource(item);
+    if (!source) {
+      continue;
+    }
+    const key = sourceIdentity(source) || `row:${out.length}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
 
 /** 只把写成出处的片段换成 {{cite:序号}}。单独的书名号和标题原文不动。来源括号由前端补。 */
 export function markWikiCitations(reply: string, sources: unknown): string {
@@ -184,10 +209,23 @@ function asSource(item: unknown): CiteSource | null {
   }
   const row = item as Record<string, unknown>;
   return {
+    docId: typeof row.docId === 'string' ? row.docId.trim() : '',
     title: typeof row.title === 'string' ? row.title : '',
     sourceName: typeof row.sourceName === 'string' ? row.sourceName : '',
     sourceType: typeof row.sourceType === 'string' ? row.sourceType : '',
+    sourceKey: typeof row.sourceKey === 'string' ? row.sourceKey.trim() : '',
+    imageUrl: typeof row.imageUrl === 'string' ? row.imageUrl.trim() : '',
   };
+}
+
+/** 和编辑器 readSources 同一把钥匙：文档、类型、文件地址。 */
+function sourceIdentity(source: CiteSource): string {
+  if (!source.docId) {
+    return '';
+  }
+  const sourceType = source.sourceType || 'editorjs';
+  const sourceKey = source.sourceKey || source.imageUrl || '';
+  return `${source.docId}\n${sourceType}\n${sourceKey}`;
 }
 
 function namesOf(source: CiteSource): string[] {

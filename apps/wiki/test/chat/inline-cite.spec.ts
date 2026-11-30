@@ -1,4 +1,4 @@
-import { completeParentheticalCitations, markWikiCitations } from '@app/common';
+import { collapseWikiSources, completeParentheticalCitations, markWikiCitations } from '@app/common';
 
 describe('markWikiCitations', () => {
   const page = { title: '准备条件', sourceType: 'editorjs' };
@@ -26,6 +26,20 @@ describe('markWikiCitations', () => {
     expect(completeParentheticalCitations('```\n（《虚拟 DOM》）\n```', sources)).toBe(
       '```\n（《虚拟 DOM》）\n```',
     );
+  });
+
+  it('历史数据把同一页面收成一条来源', () => {
+    const sources = [
+      { docId: 'fiber', title: 'Fiber详解', sourceType: 'editorjs' },
+      { docId: 'fiber', title: 'Fiber详解', sourceType: 'editorjs' },
+      { docId: 'fiber', title: 'Fiber详解', sourceType: 'editorjs' },
+      { docId: 'fiber', title: 'Fiber详解', sourceType: 'editorjs' },
+      { docId: 'vdom', title: '虚拟 DOM', sourceType: 'editorjs' },
+      { docId: 'slice', title: '时间切片', sourceType: 'editorjs' },
+    ];
+    const stored = collapseWikiSources(sources);
+    expect(stored.map((item) => item.title)).toEqual(['Fiber详解', '虚拟 DOM', '时间切片']);
+    expect(markWikiCitations('见（《虚拟 DOM》，页面正文）。', stored)).toBe('见{{cite:1}}。');
   });
 
   it('单独的书名号和标题原文不换成引用', () => {

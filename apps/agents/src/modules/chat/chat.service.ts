@@ -6,7 +6,7 @@ import type {
   AgentChatStreamEvent,
   AgentRagSource,
 } from '@app/common';
-import { asRecord, linkifyBareCitations, rpcFail } from '@app/common';
+import { asRecord, collapseWikiSources, linkifyBareCitations, rpcFail } from '@app/common';
 import type { ConversationEntity } from '../conversations/entity/conversation.entity';
 import { RagPort } from '../rag/rag-port';
 import { aiApiBase, aiApiKey, aiConfigured, aiModel, aiTimeoutMs } from '../../ai/env';
@@ -261,7 +261,7 @@ export class ChatService {
       if (material.appendix) {
         appendix = [appendix, material.appendix].filter(Boolean).join('\n\n');
       }
-      sources = material.sources;
+      sources = collapseWikiSources(material.sources);
     }
     if (todoBlock) {
       system = `${system}\n\n${todoBlock.prompt}`;

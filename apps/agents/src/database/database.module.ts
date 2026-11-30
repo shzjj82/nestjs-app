@@ -13,6 +13,7 @@ import { LinkifyBareCitations1760000003700 } from './migrations/1760000003700-li
 import { Prompts1760000003800 } from './migrations/1760000003800-prompts';
 import { ChatTodoPrompt1760000003900 } from './migrations/1760000003900-chat-todo-prompt';
 import { CiteFormat1760000004000 } from './migrations/1760000004000-cite-format';
+import { CollapseMessageSources1760000004100 } from './migrations/1760000004100-collapse-message-sources';
 
 const sync = process.env.TYPEORM_SYNC === 'true';
 
@@ -36,6 +37,7 @@ const sync = process.env.TYPEORM_SYNC === 'true';
         Prompts1760000003800,
         ChatTodoPrompt1760000003900,
         CiteFormat1760000004000,
+        CollapseMessageSources1760000004100,
       ],
       logging: process.env.TYPEORM_LOGGING === 'true',
     }),
