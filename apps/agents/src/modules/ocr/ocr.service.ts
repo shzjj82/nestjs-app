@@ -9,6 +9,7 @@ import { OcrItem, OcrJobEntity } from './entity/job.entity';
 import { PROMPT_CODES } from '../prompts/codes';
 import { PromptsService } from '../prompts/prompts.service';
 import { requestOcrText } from './ocr-client';
+import { ocrCacheKey, ocrFormatOf, unwrapOcrMarkdown, type OcrFormat } from './ocr-format';
 import { mapPool } from '../../support/map-pool';
 
 const MAX_IMAGES = 9;
@@ -75,7 +76,7 @@ export class OcrService {
     requireCaller(payload);
     this.assertConfigured();
     const urls = imageUrlsOf(payload);
-    const items = await this.recognizeAll(urls);
+    const items = await this.recognizeAll(urls, ocrFormatOf(payload));
     return { items };
   }
 
@@ -83,6 +84,7 @@ export class OcrService {
     const caller = requireCaller(payload);
     this.assertConfigured();
     const urls = imageUrlsOf(payload);
+    const format = ocrFormatOf(payload);
     const job = await this.jobs.save(
       this.jobs.create({
         id: randomBytes(12).toString('base64url').slice(0, 16),
@@ -90,6 +92,7 @@ export class OcrService {
         accountId: caller.accountId,
         status: 'pending',
         imageUrls: urls,
+        format,
         result: null,
         errorMessage: null,
         finishedAt: null,
@@ -118,9 +121,10 @@ export class OcrService {
     requireCaller(payload);
     this.assertConfigured();
     const urls = imageUrlsOf(payload);
+    const format = ocrFormatOf(payload);
     const items: OcrItem[] = [];
     for (const url of urls) {
-      const item = await this.recognizeItem(url);
+      const item = await this.recognizeItem(url, format);
       items.push(item);
       yield item;
     }
@@ -134,7 +138,7 @@ export class OcrService {
     }
     await this.jobs.update(id, { status: 'running' });
     try {
-      const items = await this.recognizeAll(job.imageUrls);
+      const items = await this.recognizeAll(job.imageUrls, jobFormat(job.format));
       await this.jobs.update(id, {
         status: 'done',
         result: { items },
@@ -149,17 +153,17 @@ export class OcrService {
     }
   }
 
-  private async recognizeAll(urls: string[]): Promise<OcrItem[]> {
+  private async recognizeAll(urls: string[], format: OcrFormat = 'plain'): Promise<OcrItem[]> {
     const items: OcrItem[] = [];
     for (const url of urls) {
-      items.push(await this.recognizeItem(url));
+      items.push(await this.recognizeItem(url, format));
     }
     return items;
   }
 
-  private async recognizeItem(url: string): Promise<OcrItem> {
+  private async recognizeItem(url: string, format: OcrFormat = 'plain'): Promise<OcrItem> {
     try {
-      const text = (await this.recognizeUrl(url)).trim().slice(0, TEXT_MAX);
+      const text = (await this.recognizeUrl(url, format)).trim().slice(0, TEXT_MAX);
       return { url, text };
     } catch (err) {
       return {
@@ -190,14 +194,14 @@ export class OcrService {
     return text;
   }
 
-  private async recognizeUrl(url: string): Promise<string> {
-    const urlHash = createHash('sha256').update(url).digest('hex');
+  private async recognizeUrl(url: string, format: OcrFormat = 'plain'): Promise<string> {
+    const urlHash = ocrCacheKey(url, format);
     const model = ocrModel();
     const cached = await this.cache.findOne({ where: { urlHash } });
     if (cached && cached.model === model) {
       return cached.text;
     }
-    const text = await this.callOcr(url);
+    const text = await this.callOcr(url, format);
     await this.cache.save(
         this.cache.create({
           urlHash,
@@ -209,12 +213,15 @@ export class OcrService {
     return text;
   }
 
-  private async callOcr(url: string): Promise<string> {
+  private async callOcr(url: string, format: OcrFormat = 'plain'): Promise<string> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), aiTimeoutMs());
     try {
-      const prompt = await this.prompts.text(PROMPT_CODES.ocrImage);
-      return await requestOcrText(url, prompt, controller.signal);
+      const prompt = await this.prompts.text(
+        format === 'markdown' ? PROMPT_CODES.ocrImageFormat : PROMPT_CODES.ocrImage,
+      );
+      const text = await requestOcrText(url, prompt, controller.signal);
+      return format === 'markdown' ? unwrapOcrMarkdown(text) : text;
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
         throw new Error('OCR_TIMEOUT');
@@ -263,6 +270,10 @@ export function imageUrlsOf(payload: unknown): string[] {
     }
   }
   return unique;
+}
+
+function jobFormat(value: string | null | undefined): OcrFormat {
+  return value === 'markdown' ? 'markdown' : 'plain';
 }
 
 function toJobView(job: OcrJobEntity) {

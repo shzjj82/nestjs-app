@@ -23,6 +23,10 @@ export class OcrJobEntity {
   @Column({ name: 'image_urls', type: 'jsonb' })
   imageUrls: string[];
 
+  /** plain 只留文字，markdown 保留版式。旧任务没有这一列时按纯文字处理。 */
+  @Column({ type: 'varchar', length: 16, default: 'plain' })
+  format: string;
+
   @Column({ type: 'jsonb', nullable: true })
   result: { items: OcrItem[] } | null;
 

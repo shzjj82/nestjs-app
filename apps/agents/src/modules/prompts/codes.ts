@@ -7,6 +7,7 @@ export const PROMPT_CODES = {
   chatWeb: 'chat.web',
   chatTodo: 'chat.todo',
   ocrImage: 'ocr.image',
+  ocrImageFormat: 'ocr.image.format',
 } as const;
 
 export type PromptCode = (typeof PROMPT_CODES)[keyof typeof PROMPT_CODES];
