@@ -30,12 +30,7 @@ export class UploadOverrideController {
   ) {}
 
   @Post()
-  @UseInterceptors(
-    FileInterceptor('file', {
-      storage: memoryStorage(),
-      limits: { fileSize: uploadMaxBytes() },
-    }),
-  )
+  @UseInterceptors(FileInterceptor('file', uploadFileOptions()))
   async put(
     @Req() req: Request,
     @UploadedFile() file: Express.Multer.File | undefined,
@@ -50,12 +45,7 @@ export class UploadOverrideController {
   }
 
   @Post('async')
-  @UseInterceptors(
-    FileInterceptor('file', {
-      storage: memoryStorage(),
-      limits: { fileSize: uploadMaxBytes() },
-    }),
-  )
+  @UseInterceptors(FileInterceptor('file', uploadFileOptions()))
   async enqueue(
     @Req() req: Request,
     @UploadedFile() file: Express.Multer.File | undefined,
@@ -109,4 +99,13 @@ export class UploadOverrideController {
 
 function isWikiUpload(req: Request) {
   return requestPathname(req).startsWith('/wiki/upload');
+}
+
+function uploadFileOptions() {
+  return {
+    storage: memoryStorage(),
+    limits: { fileSize: uploadMaxBytes() },
+    // 浏览器按 UTF-8 发送中文文件名。默认 latin1 会把「财务数据」解成乱码。
+    defParamCharset: 'utf8',
+  };
 }

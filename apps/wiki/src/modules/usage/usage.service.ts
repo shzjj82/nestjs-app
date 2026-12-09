@@ -4,6 +4,7 @@ import { QueryFailedError, Repository } from 'typeorm';
 import { asRecord, optionalString, readModelUsage, rpcFail } from '@app/common';
 import { WikiStorageObjectEntity } from './entity/wiki-storage-object.entity';
 import { WikiTokenUsageEntity } from './entity/wiki-token-usage.entity';
+import { repairMultipartFilename } from './filename';
 import { parseUsagePeriod, usageWindow, type UsagePeriod } from './usage-period';
 
 const FILE_LIMIT = 500;
@@ -62,7 +63,7 @@ export class UsageService {
         count: asInt(storageRow?.count),
         files: files.map((file) => ({
           key: file.objectKey,
-          name: file.name,
+          name: repairMultipartFilename(file.name),
           size: asInt(file.size),
           contentType: file.contentType,
           createdAt: file.createdAt.toISOString(),
@@ -80,7 +81,7 @@ export class UsageService {
     if (!accountId || !objectKey || size < 0 || !Number.isFinite(Number(row.size))) {
       return;
     }
-    const name = (optionalString(payload.filename) || objectKey).slice(0, 200);
+    const name = repairMultipartFilename(optionalString(payload.filename) || objectKey).slice(0, 200);
     const contentType = (optionalString(row.contentType) || 'application/octet-stream').slice(0, 200);
     try {
       await this.files.upsert(
