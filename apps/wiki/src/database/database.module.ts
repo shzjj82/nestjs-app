@@ -11,6 +11,7 @@ import { WikiShareChildren1760000005000 } from './migrations/1760000005000-wiki-
 import { WikiShareFavorites1760000006000 } from './migrations/1760000006000-wiki-share-favorites';
 import { WikiOpEvents1760000007000 } from './migrations/1760000007000-wiki-op-events';
 import { WikiTeamIdDefault1760000008000 } from './migrations/1760000008000-wiki-team-id-default';
+import { WikiUsage1760000009000 } from './migrations/1760000009000-wiki-usage';
 
 const sync = process.env.TYPEORM_SYNC === 'true';
 
@@ -32,6 +33,7 @@ const sync = process.env.TYPEORM_SYNC === 'true';
         WikiShareFavorites1760000006000,
         WikiOpEvents1760000007000,
         WikiTeamIdDefault1760000008000,
+        WikiUsage1760000009000,
       ],
       logging: process.env.TYPEORM_LOGGING === 'true',
     }),

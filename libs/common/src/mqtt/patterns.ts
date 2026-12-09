@@ -177,6 +177,10 @@ export const MQTT_PATTERNS = {
   WIKI_TODOS_FOR_INDEX: 'wiki.todos.forIndex',
   /** wiki 业务操作日志列表 */
   WIKI_OP_LOG_LIST: 'wiki.opLog.list',
+  /** 当前登录账号的 token 时段和累计存储 */
+  WIKI_USAGE_QUERY: 'wiki.usage.query',
+  /** 流式对话等无法在 wiki 进程里收尾时，补记一次 token */
+  WIKI_USAGE_RECORD: 'wiki.usage.record',
   UPLOAD_HEALTH: 'upload.health',
   UPLOAD_API_DOCS: 'upload.apiDocs',
   UPLOAD_PUT: 'upload.put',

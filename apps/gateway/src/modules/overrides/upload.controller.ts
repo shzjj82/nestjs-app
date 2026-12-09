@@ -16,6 +16,7 @@ import {
 } from '@app/common';
 import type { Request } from 'express';
 import { AuthService } from '../auth/auth.service';
+import type { GatewayUser } from '../auth/auth.types';
 import { BizGuard } from '../auth/biz.guard';
 import { ClientHub } from '../mqtt/client.hub';
 import { requestPathname } from '../proxy/proxy.routes';
@@ -39,12 +40,12 @@ export class UploadOverrideController {
     @Req() req: Request,
     @UploadedFile() file: Express.Multer.File | undefined,
   ) {
-    const bizCode = await this.authorize(req);
+    const { bizCode, user } = await this.authorize(req);
     const wiki = isWikiUpload(req);
     return this.clients.send(
       wiki ? WIKI_CLIENT : UPLOAD_CLIENT,
       wiki ? MQTT_PATTERNS.WIKI_UPLOAD_PUT : MQTT_PATTERNS.UPLOAD_PUT,
-      this.filePayload(req, file, bizCode),
+      this.filePayload(req, file, bizCode, user),
     );
   }
 
@@ -59,27 +60,28 @@ export class UploadOverrideController {
     @Req() req: Request,
     @UploadedFile() file: Express.Multer.File | undefined,
   ) {
-    const bizCode = await this.authorize(req);
+    const { bizCode, user } = await this.authorize(req);
     const wiki = isWikiUpload(req);
     return this.clients.send(
       wiki ? WIKI_CLIENT : UPLOAD_CLIENT,
       wiki ? MQTT_PATTERNS.WIKI_UPLOAD_ENQUEUE : MQTT_PATTERNS.UPLOAD_ENQUEUE,
-      this.filePayload(req, file, bizCode),
+      this.filePayload(req, file, bizCode, user),
     );
   }
 
-  private async authorize(req: Request): Promise<string | null> {
+  private async authorize(req: Request): Promise<{ bizCode: string | null; user: GatewayUser | null }> {
     let user = await this.auth.enforce(['jwt', 'upload-key'], req);
     if (!user && this.auth.bearerToken(req)) {
       user = await this.auth.fromRequest(req);
     }
-    return this.biz.checkRequest(req, user);
+    return { bizCode: await this.biz.checkRequest(req, user), user };
   }
 
   private filePayload(
     req: Request,
     file: Express.Multer.File | undefined,
     bizCode: string | null,
+    user: GatewayUser | null,
   ) {
     if (!file?.buffer?.length) {
       throw new BadRequestException('请上传文件，字段名 file');
@@ -91,6 +93,16 @@ export class UploadOverrideController {
       prefix: typeof body.prefix === 'string' ? body.prefix : '',
       base64: file.buffer.toString('base64'),
       _bizCode: bizCode,
+      ...(user?.accountId
+        ? {
+            _session: {
+              userId: user.id,
+              accountId: user.accountId,
+              appId: user.appId,
+              bizCode: user.bizCode ?? bizCode ?? '',
+            },
+          }
+        : {}),
     };
   }
 }

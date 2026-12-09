@@ -1,3 +1,4 @@
+import { readModelUsage, type ModelUsage } from '@app/common';
 import { ocrApiBase, ocrApiKey, ocrModel } from '../../ai/env';
 
 /** 从 OpenAI 兼容响应里取出识别文字。没有文字时返回空串。 */
@@ -26,7 +27,7 @@ export async function requestOcrText(
   url: string,
   prompt: string,
   signal?: AbortSignal,
-): Promise<string> {
+): Promise<{ text: string; usage: ModelUsage | null }> {
   const apiKey = ocrApiKey();
   if (!apiKey) {
     throw new Error('AI_OCR_NOT_CONFIGURED');
@@ -58,6 +59,10 @@ export async function requestOcrText(
   }
   const data = (await res.json()) as {
     choices?: Array<{ message?: { content?: unknown } }>;
+    usage?: unknown;
   };
-  return textFromOcrMessage(data.choices?.[0]?.message?.content);
+  return {
+    text: textFromOcrMessage(data.choices?.[0]?.message?.content),
+    usage: readModelUsage(data),
+  };
 }

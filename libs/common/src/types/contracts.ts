@@ -484,6 +484,12 @@ export interface AgentChatResult {
   conversationId: string;
   /** rag=true 且命中时返回引用片段 */
   sources?: AgentRagSource[];
+  /** 这一轮模型调用的 token，含工具选择。给用量账本用，编辑器可以忽略。 */
+  usage?: {
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+  };
 }
 
 export interface AgentRagSearchInput {
@@ -501,5 +507,14 @@ export type AgentChatStreamEvent =
   | { delta: string }
   /** 流一开始就带上，提问已经入库，前端可以先记住这场对话 */
   | { conversationId: string }
-  | { reply: string; conversationId: string; sources?: AgentRagSource[] }
+  | {
+      reply: string;
+      conversationId: string;
+      sources?: AgentRagSource[];
+      usage?: {
+        promptTokens: number;
+        completionTokens: number;
+        totalTokens: number;
+      };
+    }
   | { error: string };

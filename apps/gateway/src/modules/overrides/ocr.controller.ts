@@ -4,13 +4,22 @@ import {
   Controller,
   Get,
   HttpException,
+  Logger,
   Param,
   Post,
   Req,
   Res,
   UseGuards,
 } from '@nestjs/common';
-import { ok, unwrapData, WIKI_CLIENT, AGENTS_CLIENT, MQTT_PATTERNS } from '@app/common';
+import {
+  ok,
+  unwrapData,
+  WIKI_CLIENT,
+  AGENTS_CLIENT,
+  MQTT_PATTERNS,
+  asRecord,
+  usageFromSseText,
+} from '@app/common';
 import type { Request, Response } from 'express';
 import { BizGuard } from '../auth/biz.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
@@ -28,6 +37,8 @@ function agentsHttpUrl() {
 @Controller(['agents', 'wiki/agents'])
 @UseGuards(JwtAuthGuard)
 export class OcrOverrideController {
+  private readonly logger = new Logger('GatewayOcr');
+
   constructor(
     private readonly clients: ClientHub,
     private readonly biz: BizGuard,
@@ -83,15 +94,32 @@ export class OcrOverrideController {
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
+    const wiki = requestPathname(req).startsWith('/wiki/agents');
     const reader = upstream.body.getReader();
+    const decoder = new TextDecoder();
+    let seen = '';
     while (true) {
       const { done, value } = await reader.read();
       if (done) {
+        seen += decoder.decode();
         break;
       }
-      res.write(value);
+      if (value) {
+        seen += decoder.decode(value, { stream: true });
+        res.write(value);
+      }
     }
     res.end();
+    if (!wiki) return;
+    const usage = usageFromSseText(seen);
+    const session = asRecord(asRecord(payload)._session);
+    if (!usage || !session.accountId) return;
+    void this.clients
+      .send(WIKI_CLIENT, MQTT_PATTERNS.WIKI_USAGE_RECORD, { _session: session, source: 'ocr', usage }, 8_000)
+      .catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        this.logger.warn(`记录识图 token 失败: ${message}`);
+      });
   }
 
   private async send(

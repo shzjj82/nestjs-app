@@ -270,6 +270,8 @@ describe('matchRoute', () => {
     expect(matchRoute('POST', '/wiki/shares')?.auth).toEqual(['jwt']);
     expect(matchRoute('GET', '/wiki/shares')?.auth).toEqual(['jwt']);
     expect(matchRoute('GET', '/wiki/shares')?.pattern).toBe(MQTT_PATTERNS.WIKI_SHARE_LIST);
+    expect(matchRoute('GET', '/wiki/usage')?.pattern).toBe(MQTT_PATTERNS.WIKI_USAGE_QUERY);
+    expect(matchRoute('GET', '/wiki/usage')?.auth).toEqual(['jwt']);
     expect(matchRoute('DELETE', '/wiki/shares/tok')).toBeNull();
 
     const view = matchRoute('GET', '/wiki/shares/view/tok');

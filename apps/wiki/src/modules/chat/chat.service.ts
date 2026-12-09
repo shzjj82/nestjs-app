@@ -2,11 +2,15 @@ import { Inject, Injectable, OnModuleInit } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { AGENTS_CLIENT, MQTT_PATTERNS, markWikiCitations } from '@app/common';
 import { callDownstream } from '../../common/downstream';
+import { omitUsage, UsageService } from '../usage/usage.service';
 
-/** 编辑器对话：发消息、看模型是否就绪。 */
+/** 编辑器对话：发消息、看模型是否就绪。同步对话在这里记账。 */
 @Injectable()
 export class WikiChatService implements OnModuleInit {
-  constructor(@Inject(AGENTS_CLIENT) private readonly agents: ClientProxy) {}
+  constructor(
+    @Inject(AGENTS_CLIENT) private readonly agents: ClientProxy,
+    private readonly usage: UsageService,
+  ) {}
 
   async onModuleInit() {
     await this.agents.connect();
@@ -14,7 +18,8 @@ export class WikiChatService implements OnModuleInit {
 
   async chat(payload: Record<string, unknown>) {
     const result = await this.call<Record<string, unknown>>(MQTT_PATTERNS.AGENTS_CHAT, payload);
-    return markChatReply(result);
+    await this.usage.rememberTokens(payload, 'chat', result.usage);
+    return markChatReply(omitUsage(result));
   }
 
   /** 保留入口。问题原样交给检索，不再按关键字改写。 */

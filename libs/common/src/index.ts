@@ -1,3 +1,4 @@
+export * from './ai/model-usage';
 export * from './chat/citations';
 export * from './editor/app-code';
 export * from './editor/attachment-keys';

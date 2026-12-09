@@ -16,6 +16,7 @@ import { OpLogModule } from './modules/oplog/op-log.module';
 import { SharesModule } from './modules/shares/shares.module';
 import { TodosModule } from './modules/todos/todos.module';
 import { UploadModule } from './modules/upload/upload.module';
+import { UsageModule } from './modules/usage/usage.module';
 import { VisionModule } from './modules/vision/vision.module';
 
 @Module({
@@ -29,6 +30,7 @@ import { VisionModule } from './modules/vision/vision.module';
     OpLogModule,
     AuthModule,
     UploadModule,
+    UsageModule,
     ChatModule,
     ConversationsModule,
     RagModule,

@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { readModelUsage, type ModelUsage } from '@app/common';
 import { aiApiBase, aiApiKey, aiModel } from '../../ai/env';
 
 export const LOOKUP_MATERIAL = 'lookup_material';
@@ -124,11 +125,11 @@ export function chosenToolsFromCompletion(payload: unknown, fallbackQuery: strin
 export class ChatToolChooser {
   private readonly logger = new Logger('AgentsTools');
 
-  async choose(query: string): Promise<ChosenTool[]> {
+  async choose(query: string): Promise<{ tools: ChosenTool[]; usage: ModelUsage | null }> {
     const text = query.trim();
     const apiKey = aiApiKey();
     if (!text || !apiKey) {
-      return [];
+      return { tools: [], usage: null };
     }
     try {
       const res = await fetch(`${aiApiBase()}/chat/completions`, {
@@ -159,14 +160,18 @@ export class ChatToolChooser {
       });
       if (!res.ok) {
         this.logger.warn(`tool choice upstream ${res.status}`);
-        return [];
+        return { tools: [], usage: null };
       }
-      return chosenToolsFromCompletion(await res.json(), text);
+      const payload = await res.json();
+      return {
+        tools: chosenToolsFromCompletion(payload, text),
+        usage: readModelUsage(payload),
+      };
     } catch (err) {
       this.logger.warn(
         `tool choice failed: ${err instanceof Error ? err.message : String(err)}`,
       );
-      return [];
+      return { tools: [], usage: null };
     }
   }
 }

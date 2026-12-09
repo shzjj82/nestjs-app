@@ -25,6 +25,7 @@ const FEATURE_CODES = new Set([
   'wiki.write',
   'wiki.category.manage',
   'wiki.share',
+  'wiki.usage',
   'team.query',
   'team.manage',
   'agents.chat',

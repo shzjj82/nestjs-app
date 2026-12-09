@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { RpcException } from '@nestjs/microservices';
 import { randomBytes } from 'crypto';
 import { Repository } from 'typeorm';
-import { asRecord, optionalString, rpcFail } from '@app/common';
+import { asRecord, optionalString, readModelUsage, rpcFail, type ModelUsage } from '@app/common';
 import { aiApiBase, aiApiKey, aiTimeoutMs, aiVisionModel } from '../../ai/env';
 import { VisionImageEntity } from './entity/image.entity';
 import { VisionJobEntity } from './entity/job.entity';
@@ -62,12 +62,13 @@ export class VisionService {
     }
 
     try {
-      const content = await callVision({
+      const recognized = await callVision({
         model,
         prompt,
         text,
         imageUrls,
       });
+      const content = recognized.text;
       let json: unknown = null;
       try {
         json = extractJson(content);
@@ -85,6 +86,7 @@ export class VisionService {
         model,
         text: content,
         json,
+        ...(recognized.usage ? { usage: recognized.usage } : {}),
       };
     } catch (error) {
       if (error instanceof RpcException) throw error;
@@ -109,7 +111,7 @@ async function callVision(params: {
   prompt: string;
   text?: string;
   imageUrls: string[];
-}): Promise<string> {
+}): Promise<{ text: string; usage: ModelUsage | null }> {
   const apiKey = aiApiKey();
   if (!apiKey) rpcFail(503, '未配置 AI_API_KEY');
   const content: Array<Record<string, unknown>> = params.imageUrls.map((url) => ({
@@ -141,15 +143,17 @@ async function callVision(params: {
     }
     const data = (await res.json()) as {
       choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
+      usage?: unknown;
     };
     const message = data.choices?.[0]?.message?.content;
-    if (typeof message === 'string' && message.trim()) return message;
+    const usage = readModelUsage(data);
+    if (typeof message === 'string' && message.trim()) return { text: message, usage };
     if (Array.isArray(message)) {
       const joined = message
         .map((part) => (typeof part === 'string' ? part : part.text || ''))
         .join('')
         .trim();
-      if (joined) return joined;
+      if (joined) return { text: joined, usage };
     }
     throw new Error('视觉模型响应中未找到可用文本内容');
   } catch (error) {

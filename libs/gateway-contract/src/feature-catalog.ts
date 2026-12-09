@@ -299,6 +299,15 @@ const businessFeatures: FeatureCatalogItem[] = [
   },
   {
     scope: 'business',
+    module: 'Wiki',
+    code: 'wiki.usage',
+    name: '查看用量',
+    description: '查看当前账号的 token 时段合计和已上传文件',
+    sort: 105,
+    apis: ['GET /wiki/usage'],
+  },
+  {
+    scope: 'business',
     module: '上传',
     code: 'upload.file',
     name: '文件上传',

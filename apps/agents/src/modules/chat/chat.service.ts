@@ -6,7 +6,15 @@ import type {
   AgentChatStreamEvent,
   AgentRagSource,
 } from '@app/common';
-import { asRecord, collapseWikiSources, linkifyBareCitations, rpcFail } from '@app/common';
+import {
+  addModelUsage,
+  asRecord,
+  collapseWikiSources,
+  linkifyBareCitations,
+  readModelUsage,
+  rpcFail,
+  type ModelUsage,
+} from '@app/common';
 import type { ConversationEntity } from '../conversations/entity/conversation.entity';
 import { RagPort } from '../rag/rag-port';
 import { aiApiBase, aiApiKey, aiConfigured, aiModel, aiTimeoutMs } from '../../ai/env';
@@ -67,15 +75,20 @@ export class ChatService {
     const timer = setTimeout(() => controller.abort(), aiTimeoutMs());
     try {
       let reply = '';
+      let usage = prepared.toolUsage;
       try {
-        reply = await this.callModel(
+        const first = await this.callModel(
           prepared.imageUrls.length ? prepared.withVision : prepared.textOnly,
           controller.signal,
           false,
         );
+        reply = first.text;
+        usage = addModelUsage(usage, first.usage);
       } catch (err) {
         if (prepared.imageUrls.length && isUpstreamError(err)) {
-          reply = await this.callModel(prepared.textOnly, controller.signal, false);
+          const fallback = await this.callModel(prepared.textOnly, controller.signal, false);
+          reply = fallback.text;
+          usage = addModelUsage(usage, fallback.usage);
         } else {
           throw err;
         }
@@ -88,6 +101,7 @@ export class ChatService {
       const result: AgentChatResult = {
         reply: trimmed,
         conversationId: session.conversation.id,
+        ...(usage ? { usage } : {}),
       };
       if (prepared.sources.length) {
         result.sources = prepared.sources;
@@ -141,11 +155,13 @@ export class ChatService {
         this.conversations.finishAssistant(turn.assistantMessageId, content, sources),
       );
     };
+    const spent: { usage: ModelUsage | null } = { usage: prepared.toolUsage };
     try {
       try {
         for await (const delta of this.iterateUpstream(
           prepared.imageUrls.length ? prepared.withVision : prepared.textOnly,
           controller.signal,
+          spent,
         )) {
           reply += delta;
           yield { delta };
@@ -153,7 +169,7 @@ export class ChatService {
         }
       } catch (err) {
         if (prepared.imageUrls.length && reply === '' && isUpstreamError(err)) {
-          for await (const delta of this.iterateUpstream(prepared.textOnly, controller.signal)) {
+          for await (const delta of this.iterateUpstream(prepared.textOnly, controller.signal, spent)) {
             reply += delta;
             yield { delta };
             flush(false, false);
@@ -172,6 +188,7 @@ export class ChatService {
         reply,
         conversationId: session.conversation.id,
         ...(prepared.sources.length ? { sources: prepared.sources } : {}),
+        ...(spent.usage ? { usage: spent.usage } : {}),
       };
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
@@ -240,10 +257,12 @@ export class ChatService {
       : this.prompts.text(PROMPT_CODES.chatDefault);
     const lastUser = [...input.messages].reverse().find((item) => item.role === 'user');
     const query = lastUser?.content?.trim() ?? '';
-    const [baseSystem, chosen] = await Promise.all([
+    const [baseSystem, choice] = await Promise.all([
       systemTask,
       query ? this.tools.choose(query) : Promise.resolve([] as ChosenTool[]),
     ]);
+    const chosen = toolsOf(choice);
+    const toolUsage = usageOf(choice);
     let system = baseSystem;
     let sources: AgentRagSource[] = [];
     const lookup = chosen.find((item) => item.name === LOOKUP_MATERIAL);
@@ -271,6 +290,7 @@ export class ChatService {
     return {
       imageUrls,
       sources,
+      toolUsage,
       withVision: buildHistoryMessages(system, input.messages, appendix, imageUrls, true),
       textOnly: buildHistoryMessages(system, input.messages, appendix, imageUrls, false),
     };
@@ -343,20 +363,25 @@ export class ChatService {
     messages: UpstreamMessage[],
     signal: AbortSignal,
     stream: boolean,
-  ): Promise<string> {
+  ): Promise<{ text: string; usage: ModelUsage | null }> {
     const res = await this.postCompletions(messages, signal, stream);
     if (stream) {
-      return '';
+      return { text: '', usage: null };
     }
     const payload = (await res.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
+      usage?: unknown;
     };
-    return payload.choices?.[0]?.message?.content?.trim() ?? '';
+    return {
+      text: payload.choices?.[0]?.message?.content?.trim() ?? '',
+      usage: readModelUsage(payload),
+    };
   }
 
   private async *iterateUpstream(
     messages: UpstreamMessage[],
     signal: AbortSignal,
+    spent: { usage: ModelUsage | null },
   ): AsyncGenerator<string> {
     const res = await this.postCompletions(messages, signal, true);
     if (!res.body) {
@@ -365,6 +390,7 @@ export class ChatService {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+    let requestUsage: ModelUsage | null = null;
     while (true) {
       const { done, value } = await reader.read();
       if (done) {
@@ -374,12 +400,15 @@ export class ChatService {
       const split = splitSseBlocks(buffer);
       buffer = split.rest;
       for (const data of split.events) {
+        const usage = readModelUsage(parseJson(data));
+        if (usage) requestUsage = usage;
         const delta = contentFromUpstreamData(data);
         if (delta) {
           yield delta;
         }
       }
     }
+    spent.usage = addModelUsage(spent.usage, requestUsage);
   }
 
   private async postCompletions(
@@ -398,6 +427,7 @@ export class ChatService {
         temperature: 0.7,
         messages,
         stream,
+        ...(stream ? { stream_options: { include_usage: true } } : {}),
       }),
       signal,
     });
@@ -408,6 +438,24 @@ export class ChatService {
     }
     return res;
   }
+}
+
+function parseJson(data: string): unknown {
+  if (!data || data === '[DONE]') return null;
+  try {
+    return JSON.parse(data) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+/** 测试里 choose 仍返回工具数组；正式调用返回工具和这次选择花掉的 token。 */
+function toolsOf(value: ChosenTool[] | { tools?: ChosenTool[] }): ChosenTool[] {
+  return Array.isArray(value) ? value : (value.tools ?? []);
+}
+
+function usageOf(value: ChosenTool[] | { usage?: ModelUsage | null }): ModelUsage | null {
+  return Array.isArray(value) ? null : (value.usage ?? null);
 }
 
 function isUpstreamError(err: unknown): boolean {

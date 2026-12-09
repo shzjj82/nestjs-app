@@ -1,4 +1,5 @@
 import { Column, CreateDateColumn, Entity, PrimaryColumn, UpdateDateColumn } from 'typeorm';
+import type { ModelUsage } from '@app/common';
 
 export type OcrItem = {
   url: string;
@@ -28,7 +29,7 @@ export class OcrJobEntity {
   format: string;
 
   @Column({ type: 'jsonb', nullable: true })
-  result: { items: OcrItem[] } | null;
+  result: { items: OcrItem[]; usage?: ModelUsage } | null;
 
   @Column({ name: 'error_message', type: 'text', nullable: true })
   errorMessage: string | null;

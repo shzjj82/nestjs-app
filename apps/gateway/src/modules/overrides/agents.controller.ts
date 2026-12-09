@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   HttpException,
+  Logger,
   Post,
   Req,
   Res,
@@ -12,9 +13,11 @@ import {
   AGENTS_CLIENT,
   MQTT_PATTERNS,
   WIKI_CLIENT,
+  asRecord,
   fail,
   ok,
   unwrapData,
+  usageFromSseText,
 } from '@app/common';
 import type { AgentChatInput, AgentChatResult, ServiceEnvelope } from '@app/common';
 import type { Request, Response } from 'express';
@@ -37,6 +40,8 @@ function agentsHttpUrl() {
 
 @Controller(['agents', 'wiki/agents'])
 export class AgentsOverrideController {
+  private readonly logger = new Logger('GatewayAgents');
+
   constructor(
     private readonly clients: ClientHub,
     private readonly biz: BizGuard,
@@ -132,12 +137,15 @@ export class AgentsOverrideController {
     }
     const decoder = new TextDecoder();
     let rest = '';
+    let forwarded = '';
     while (true) {
       const { done, value } = await reader.read();
       if (done) {
         rest += decoder.decode();
         if (rest) {
-          writeSseChunk(res, rewriteWikiSse(rest));
+          const block = rewriteWikiSse(rest);
+          forwarded += block;
+          writeSseChunk(res, block);
         }
         break;
       }
@@ -145,10 +153,31 @@ export class AgentsOverrideController {
       const parts = rest.split(/\n\n/);
       rest = parts.pop() ?? '';
       if (parts.length) {
-        writeSseChunk(res, `${parts.map(rewriteWikiSse).join('\n\n')}\n\n`);
+        const block = `${parts.map(rewriteWikiSse).join('\n\n')}\n\n`;
+        forwarded += block;
+        writeSseChunk(res, block);
       }
     }
     res.end();
+    this.recordStreamUsage(payload, forwarded);
+  }
+
+  /** 流式回复已经结束。记账失败不能再影响已经发出的内容。 */
+  private recordStreamUsage(payload: unknown, forwarded: string) {
+    const usage = usageFromSseText(forwarded);
+    const session = asRecord(asRecord(payload)._session);
+    if (!usage || !session.accountId) return;
+    void this.clients
+      .send(
+        WIKI_CLIENT,
+        MQTT_PATTERNS.WIKI_USAGE_RECORD,
+        { _session: session, source: 'chat', usage },
+        8_000,
+      )
+      .catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        this.logger.warn(`记录对话 token 失败: ${message}`);
+      });
   }
 }
 

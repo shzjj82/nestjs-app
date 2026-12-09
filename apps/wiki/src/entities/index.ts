@@ -5,6 +5,8 @@ import { WikiShareFavoriteEntity } from '../modules/shares/entity/wiki-share-fav
 import { WikiShareEntity } from '../modules/shares/entity/wiki-share.entity';
 import { TeamMemberEntity } from '../modules/teams/entity/team-member.entity';
 import { TeamEntity } from '../modules/teams/entity/team.entity';
+import { WikiStorageObjectEntity } from '../modules/usage/entity/wiki-storage-object.entity';
+import { WikiTokenUsageEntity } from '../modules/usage/entity/wiki-token-usage.entity';
 
 export const WIKI_ENTITIES = [
   CategoryEntity,
@@ -14,6 +16,8 @@ export const WIKI_ENTITIES = [
   WikiShareEntity,
   WikiShareFavoriteEntity,
   WikiOpEventEntity,
+  WikiStorageObjectEntity,
+  WikiTokenUsageEntity,
 ];
 
 export {
@@ -24,4 +28,6 @@ export {
   WikiShareEntity,
   WikiShareFavoriteEntity,
   WikiOpEventEntity,
+  WikiStorageObjectEntity,
+  WikiTokenUsageEntity,
 };
