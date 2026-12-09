@@ -22,6 +22,17 @@ export class ObjectsService {
     });
   }
 
+  locate(payload: unknown) {
+    const keys = asRecord(payload).keys;
+    const list = Array.isArray(keys) ? keys : [];
+    return {
+      items: list
+        .filter((key): key is string => typeof key === 'string' && key.length > 0)
+        .slice(0, 500)
+        .map((key) => ({ key, url: this.storage.url(key) })),
+    };
+  }
+
   async remove(payload: unknown) {
     const data = asRecord(payload);
     const key = requiredString(data.key, 'key');

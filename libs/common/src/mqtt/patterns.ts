@@ -187,6 +187,8 @@ export const MQTT_PATTERNS = {
   UPLOAD_ENQUEUE: 'upload.enqueue',
   UPLOAD_JOB: 'upload.job',
   UPLOAD_DELETE: 'upload.delete',
+  /** 内部：按对象键换可打开的地址，不注册到网关 */
+  UPLOAD_LOCATE: 'upload.locate',
   WECHAT_HEALTH: 'wechat.health',
   WECHAT_API_DOCS: 'wechat.apiDocs',
   WECHAT_MP_FIND_ALL: 'wechat.mp.findAll',

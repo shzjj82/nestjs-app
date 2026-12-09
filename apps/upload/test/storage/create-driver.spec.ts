@@ -25,4 +25,15 @@ describe('createStorageDriver', () => {
       CosDriver,
     );
   });
+
+  it('用公开前缀拼出可打开的地址', () => {
+    const driver = createStorageDriver({
+      ...base,
+      driver: 'oss',
+      publicBase: 'https://cdn.example/files/',
+    });
+    expect(driver.url('wiki/attachments/a.xlsx')).toBe(
+      'https://cdn.example/files/wiki/attachments/a.xlsx',
+    );
+  });
 });

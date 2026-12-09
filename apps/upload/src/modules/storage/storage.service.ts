@@ -34,6 +34,10 @@ export class StorageService {
     return this.driver.remove(key);
   }
 
+  url(key: string): string {
+    return this.driver.url(key);
+  }
+
   ping(): Promise<boolean> {
     return this.driver.ping();
   }

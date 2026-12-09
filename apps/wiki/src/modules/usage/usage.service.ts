@@ -1,7 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { ClientProxy } from '@nestjs/microservices';
 import { InjectRepository } from '@nestjs/typeorm';
 import { QueryFailedError, Repository } from 'typeorm';
-import { asRecord, optionalString, readModelUsage, rpcFail } from '@app/common';
+import { asRecord, MQTT_PATTERNS, optionalString, readModelUsage, rpcFail, UPLOAD_CLIENT } from '@app/common';
+import { callDownstream } from '../../common/downstream';
 import { WikiStorageObjectEntity } from './entity/wiki-storage-object.entity';
 import { WikiTokenUsageEntity } from './entity/wiki-token-usage.entity';
 import { repairMultipartFilename } from './filename';
@@ -11,7 +13,7 @@ const FILE_LIMIT = 500;
 const SOURCES = new Set(['chat', 'ocr', 'vision']);
 
 @Injectable()
-export class UsageService {
+export class UsageService implements OnModuleInit {
   private readonly logger = new Logger('WikiUsage');
 
   constructor(
@@ -19,7 +21,12 @@ export class UsageService {
     private readonly files: Repository<WikiStorageObjectEntity>,
     @InjectRepository(WikiTokenUsageEntity)
     private readonly tokens: Repository<WikiTokenUsageEntity>,
+    @Inject(UPLOAD_CLIENT) private readonly upload: ClientProxy,
   ) {}
+
+  async onModuleInit() {
+    await this.upload.connect();
+  }
 
   async query(payload: Record<string, unknown>) {
     const accountId = requireAccount(payload);
@@ -49,6 +56,7 @@ export class UsageService {
         take: FILE_LIMIT,
       }),
     ]);
+    const urls = await this.fileUrls(files.map((file) => file.objectKey));
     return {
       period,
       from: window.from.toISOString(),
@@ -66,6 +74,7 @@ export class UsageService {
           name: repairMultipartFilename(file.name),
           size: asInt(file.size),
           contentType: file.contentType,
+          url: urls.get(file.objectKey) ?? '',
           createdAt: file.createdAt.toISOString(),
         })),
       },
@@ -100,6 +109,28 @@ export class UsageService {
       await this.files.delete({ objectKey });
     } catch (err) {
       this.logger.warn(`移除上传记录失败: ${messageOf(err)}`);
+    }
+  }
+
+  /** 用量查询失败不能挡住文件列表。地址解析失败时文件仍返回，只是暂时打不开。 */
+  private async fileUrls(keys: string[]): Promise<Map<string, string>> {
+    if (!keys.length) return new Map();
+    try {
+      const result = await callDownstream<{ items?: { key?: string; url?: string }[] }>(
+        this.upload,
+        MQTT_PATTERNS.UPLOAD_LOCATE,
+        { keys },
+        8_000,
+        '上传服务不可用',
+      );
+      const urls = new Map<string, string>();
+      for (const item of result.items ?? []) {
+        if (item.key && item.url) urls.set(item.key, item.url);
+      }
+      return urls;
+    } catch (err) {
+      this.logger.warn(`解析文件地址失败: ${messageOf(err)}`);
+      return new Map();
     }
   }
 

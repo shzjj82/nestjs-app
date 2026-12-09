@@ -16,5 +16,6 @@ export interface StorageDriver {
     contentType: string;
   }): Promise<StoredObject>;
   remove(key: string): Promise<{ deleted: true; key: string; driver: string }>;
+  url(key: string): string;
   ping(): Promise<boolean>;
 }

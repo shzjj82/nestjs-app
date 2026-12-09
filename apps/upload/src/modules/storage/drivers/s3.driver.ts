@@ -58,7 +58,7 @@ export class S3CompatibleDriver implements StorageDriver {
       driver: this.name,
       bucket: this.config.bucket,
       key: input.key,
-      url: this.publicUrl(input.key),
+      url: this.url(input.key),
       size: input.body.length,
       contentType: input.contentType,
     };
@@ -96,7 +96,7 @@ export class S3CompatibleDriver implements StorageDriver {
     return this.client;
   }
 
-  private publicUrl(key: string): string {
+  url(key: string): string {
     if (this.config.publicBase) {
       return `${this.config.publicBase.replace(/\/+$/, '')}/${key}`;
     }
