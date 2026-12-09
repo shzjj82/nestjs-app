@@ -7,6 +7,7 @@ import { callDownstream } from '../../common/downstream';
 import { WikiStorageObjectEntity } from './entity/wiki-storage-object.entity';
 import { WikiTokenUsageEntity } from './entity/wiki-token-usage.entity';
 import { repairMultipartFilename } from './filename';
+import { usageFileQuery, usagePageWindow } from './usage-page';
 import { parseUsagePeriod, usageWindow, type UsagePeriod } from './usage-period';
 
 const FILE_LIMIT = 500;
@@ -35,7 +36,8 @@ export class UsageService implements OnModuleInit {
       rpcFail(400, 'period 只能是 month、quarter 或 year');
     }
     const window = usageWindow(period, new Date());
-    const [tokenRow, storageRow, files] = await Promise.all([
+    const fileQuery = usageFileQuery(payload);
+    const [tokenRow, storageRow] = await Promise.all([
       this.tokens
         .createQueryBuilder('t')
         .select('COALESCE(SUM(t.prompt_tokens), 0)', 'prompt')
@@ -50,12 +52,18 @@ export class UsageService implements OnModuleInit {
         .addSelect('COUNT(*)', 'count')
         .where('f.account_id = :accountId', { accountId })
         .getRawOne<{ bytes: string; count: string }>(),
-      this.files.find({
-        where: { accountId },
-        order: { createdAt: 'DESC' },
-        take: FILE_LIMIT,
-      }),
     ]);
+    const count = asInt(storageRow?.count);
+    const pageWindow = fileQuery.mode === 'page' ? usagePageWindow(count, fileQuery.page, fileQuery.pageSize) : null;
+    const files =
+      fileQuery.mode === 'none'
+        ? []
+        : await this.files.find({
+            where: { accountId },
+            order: { createdAt: 'DESC' },
+            skip: pageWindow?.skip ?? 0,
+            take: pageWindow?.pageSize ?? FILE_LIMIT,
+          });
     const urls = await this.fileUrls(files.map((file) => file.objectKey));
     return {
       period,
@@ -68,15 +76,20 @@ export class UsageService implements OnModuleInit {
       },
       storage: {
         bytes: asInt(storageRow?.bytes),
-        count: asInt(storageRow?.count),
-        files: files.map((file) => ({
-          key: file.objectKey,
-          name: repairMultipartFilename(file.name),
-          size: asInt(file.size),
-          contentType: file.contentType,
-          url: urls.get(file.objectKey) ?? '',
-          createdAt: file.createdAt.toISOString(),
-        })),
+        count,
+        ...(pageWindow ? { page: pageWindow.page, pageSize: pageWindow.pageSize, pages: pageWindow.pages } : {}),
+        ...(fileQuery.mode === 'none'
+          ? {}
+          : {
+              files: files.map((file) => ({
+                key: file.objectKey,
+                name: repairMultipartFilename(file.name),
+                size: asInt(file.size),
+                contentType: file.contentType,
+                url: urls.get(file.objectKey) ?? '',
+                createdAt: file.createdAt.toISOString(),
+              })),
+            }),
       },
     };
   }
