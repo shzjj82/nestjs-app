@@ -91,6 +91,68 @@ export function ragConfigured(): boolean {
   return Boolean(aiEmbeddingApiKey());
 }
 
+/**
+ * 命中分阈值：余弦相似度低于这条线的片段不当成知识库正文。
+ * 默认 0.5 —— 与引入本配置之前的硬编码值一致，不改变现有行为。
+ * 生产用的是通义 text-embedding-v4，中文短文本相似度分布与 OpenAI 不同，
+ * 换模型或换语料后应当用评测集重新标定这个值。
+ */
+export function ragHitScore(): number {
+  const n = Number(process.env.RAG_HIT_SCORE ?? 0.5);
+  return Number.isFinite(n) ? n : 0.5;
+}
+
+/**
+ * 检索时直接按分数过滤的下限。
+ * 未设置（默认）= 不启用过滤，搜索接口照旧返回 topK —— 保持既有行为。
+ * 启用后：先把召回数放大再过滤，避免「先截断再过滤」把答案挡掉。
+ */
+export function ragMinScore(): number | null {
+  const raw = process.env.RAG_MIN_SCORE?.trim();
+  if (!raw) {
+    return null;
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n)) {
+    return null;
+  }
+  return n;
+}
+
+/** 召回放大倍数：启用 minScore 时按此倍数多召回，再按分数筛回去 */
+export function ragRecallFactor(): number {
+  const n = Number(process.env.RAG_RECALL_FACTOR ?? 4);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 4;
+}
+
+/**
+ * 单篇文档最多索引多少块。默认 80 —— 与之前的写死值一致。
+ * 调大意味着长文尾部也能被检索到，代价是向量条数与 embedding 成本上升。
+ */
+export function ragMaxChunksPerDoc(): number {
+  const n = Number(process.env.RAG_MAX_CHUNKS_PER_DOC ?? 80);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 80;
+}
+
+/**
+ * 是否启用结构化切分（读 Editor.js 块结构、保留标题路径、URL 不进向量）。
+ * 默认关闭 —— 关着时索引行为与改造前完全一致，便于灰度对比。
+ */
+export function ragStructuredIndex(): boolean {
+  return process.env.RAG_STRUCTURED_INDEX === '1';
+}
+
+/**
+ * 检索时只认 embedding_version >= 该值的向量。
+ * 默认 0 = 不限制。
+ * 完整切换流程：RAG_STRUCTURED_INDEX=1 重建索引 → 验证召回 → 把这里指到 1
+ * → 旧向量自动下线；不满意就改回 0，立刻回到旧行为。
+ */
+export function ragMinVersion(): number {
+  const n = Number(process.env.RAG_MIN_VERSION ?? 0);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
 /** 本机 SearXNG。留空表示这次对话不联网。 */
 export function searxngUrl(): string {
   return (process.env.SEARXNG_URL ?? '').trim().replace(/\/+$/, '');

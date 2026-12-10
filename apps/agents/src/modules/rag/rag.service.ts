@@ -17,6 +17,13 @@ import {
 import type Redis from 'ioredis';
 import { asRecord, optionalString, requiredString, rpcFail } from '@app/common';
 import { requireBizCode } from '../../support/biz-code';
+import {
+  ragMaxChunksPerDoc,
+  ragMinScore,
+  ragMinVersion,
+  ragRecallFactor,
+  ragStructuredIndex,
+} from '../../ai/env';
 import { extractAttachmentTexts } from './text/attachment-text';
 import { chunkText } from './text/chunk';
 import {
@@ -26,6 +33,8 @@ import {
   editorJsUnresolvedAttachments,
   resolvePublicFileUrl,
 } from './text/editorjs-text';
+import { editorJsBlocks } from './text/editorjs-blocks';
+import { chunkStructuredBlocks } from './text/chunk-structured';
 import { OcrService } from '../ocr/ocr.service';
 import { locateForRagSource } from './text/rag-locate';
 import { EmbeddingService } from './embedding.service';
@@ -99,15 +108,53 @@ export class RagService extends RagPort implements OnModuleInit {
     ]);
     const todoText = formatTodoIndexText(mergeRagTodos(remoteTodos, localTodos));
 
-    const pieces: Array<{ sourceType: string; sourceKey: string | null; text: string }> = [];
-    if (bodyText) {
-      pieces.push({ sourceType: 'editorjs', sourceKey: null, text: bodyText });
+    const structured = ragStructuredIndex();
+    const maxChunks = ragMaxChunksPerDoc();
+    const pieces: Array<{
+      sourceType: string;
+      sourceKey: string | null;
+      text: string;
+      path: string[];
+      blockId: string | null;
+      /** 已经切好，不用再切 */
+      preChunked: boolean;
+    }> = [];
+
+    if (structured) {
+      // 结构化路径：按 Editor.js 块边界切，保留标题路径，URL 不进向量
+      for (const chunk of chunkStructuredBlocks(editorJsBlocks(input.body), {
+        maxChunks,
+      })) {
+        pieces.push({
+          sourceType: 'editorjs',
+          sourceKey: null,
+          text: chunk.content,
+          path: chunk.path,
+          blockId: chunk.blockId,
+          preChunked: true,
+        });
+      }
+    } else {
+      const bodyText = editorJsToText(input.body, input.title, input.summary);
+      if (bodyText) {
+        pieces.push({
+          sourceType: 'editorjs',
+          sourceKey: null,
+          text: bodyText,
+          path: [],
+          blockId: null,
+          preChunked: false,
+        });
+      }
     }
     for (const file of attachmentTexts) {
       pieces.push({
         sourceType: file.ext,
         sourceKey: file.url,
         text: `【附件：${file.name}】\n${file.text}`,
+        path: [],
+        blockId: null,
+        preChunked: false,
       });
     }
     for (const image of imageTexts) {
@@ -115,10 +162,20 @@ export class RagService extends RagPort implements OnModuleInit {
         sourceType: 'image',
         sourceKey: image.url,
         text: image.text,
+        path: [],
+        blockId: null,
+        preChunked: false,
       });
     }
     if (todoText) {
-      pieces.push({ sourceType: 'todo', sourceKey: null, text: todoText });
+      pieces.push({
+        sourceType: 'todo',
+        sourceKey: null,
+        text: todoText,
+        path: [],
+        blockId: null,
+        preChunked: false,
+      });
     }
 
     const prepared: Array<{
@@ -126,17 +183,34 @@ export class RagService extends RagPort implements OnModuleInit {
       sourceKey: string | null;
       chunkIndex: number;
       content: string;
+      path: string[];
+      blockId: string | null;
     }> = [];
+    // chunkIndex 全局递增：旧实现里每个 piece 都从 0 开始，同一文档内会出现重复序号
+    let chunkIndex = 0;
     for (const piece of pieces) {
-      const chunks = chunkText(piece.text);
-      chunks.forEach((content, chunkIndex) => {
+      if (piece.preChunked) {
         prepared.push({
           sourceType: piece.sourceType,
           sourceKey: piece.sourceKey,
-          chunkIndex,
-          content,
+          chunkIndex: chunkIndex++,
+          content: piece.text,
+          path: piece.path,
+          blockId: piece.blockId,
         });
-      });
+        continue;
+      }
+      const chunks = chunkText(piece.text, { maxChunks });
+      for (const content of chunks) {
+        prepared.push({
+          sourceType: piece.sourceType,
+          sourceKey: piece.sourceKey,
+          chunkIndex: chunkIndex++,
+          content,
+          path: piece.path,
+          blockId: piece.blockId,
+        });
+      }
     }
 
     if (!prepared.length) {
@@ -144,8 +218,14 @@ export class RagService extends RagPort implements OnModuleInit {
       return { chunks: 0 };
     }
 
+    // 标题路径前置进向量文本：让短块也带全局语境，同名小节不再混淆。
+    // 路径本身不进 content，content 仍是给人看的原文。
+    const embeddingTexts = prepared.map((item) =>
+      item.path.length ? `${item.path.join(' › ')}\n${item.content}` : item.content,
+    );
+
     // 先算向量，成功后再覆盖旧索引，避免 embedding 失败把库清空
-    const vectors = await this.embedding.embed(prepared.map((item) => item.content));
+    const vectors = await this.embedding.embed(embeddingTexts);
     await this.deleteByDocId(input.docId);
     const now = new Date();
     const rows: Array<{ item: (typeof prepared)[number]; vec: number[] }> = [];
@@ -159,7 +239,7 @@ export class RagService extends RagPort implements OnModuleInit {
     if (rows.length) {
       const params: unknown[] = [];
       const values = rows.map((row, index) => {
-        const base = index * 14;
+        const base = index * 18;
         params.push(
           randomUUID(),
           input.appCode,
@@ -175,20 +255,27 @@ export class RagService extends RagPort implements OnModuleInit {
           row.item.content,
           toVectorLiteral(row.vec),
           now,
+          row.item.path.length ? row.item.path : null,
+          row.item.blockId,
+          structured ? 1 : 0,
+          now,
         );
-        return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11}, $${base + 12}, $${base + 13}::vector, $${base + 14}, $${base + 14})`;
+        return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11}, $${base + 12}, $${base + 13}::vector, $${base + 14}, $${base + 15}::text[], $${base + 16}, $${base + 17}, $${base + 18})`;
       });
       await this.db.query(
         `
         INSERT INTO ag_rag_chunks (
           id, app_code, author_id, team_id, visibility, doc_id, slug, title,
-          source_type, source_key, chunk_index, content, embedding, created_at, updated_at
+          source_type, source_key, chunk_index, content, embedding, created_at, updated_at,
+          heading_path, source_block_id, embedding_version, indexed_at
         ) VALUES ${values.join(', ')}
         `,
         params,
       );
     }
-    this.logger.log(`indexed doc ${input.docId} chunks=${prepared.length}`);
+    this.logger.log(
+      `indexed doc ${input.docId} chunks=${prepared.length} version=${structured ? 1 : 0}`,
+    );
     return { chunks: prepared.length };
   }
 
@@ -261,6 +348,12 @@ export class RagService extends RagPort implements OnModuleInit {
     const query = requiredString(data.query, 'query').slice(0, 2000);
     const topK = clampInt(data.topK, 1, 20, 6);
     const mineOnly = data.mineOnly === true;
+    // 分数下限：未配置时不启用过滤，行为与原来完全一致。
+    // 启用后先多召回再筛，避免「HNSW 取 topK → 再按分数过滤」把正确片段挡在门外。
+    const minScore = resolveMinScore(data);
+    const minVersion = ragMinVersion();
+    const recallK =
+      minScore === null ? topK : Math.min(100, topK * ragRecallFactor());
     const [teamIds, vector] = await Promise.all([
       mineOnly
         ? Promise.resolve([])
@@ -271,16 +364,25 @@ export class RagService extends RagPort implements OnModuleInit {
           }),
       this.embedding.embedOne(query),
     ]);
-    const params: unknown[] = [toVectorLiteral(vector), appCode, accountId, topK];
+    const params: unknown[] = [
+      toVectorLiteral(vector),
+      appCode,
+      accountId,
+      recallK,
+      minVersion,
+    ];
     let visibilitySql: string;
     if (mineOnly) {
       visibilitySql = `author_id = $3`;
     } else if (teamIds.length) {
       params.push(teamIds);
-      visibilitySql = `(visibility = 'public' OR author_id = $3 OR team_id = ANY($5::uuid[]))`;
+      visibilitySql = `(visibility = 'public' OR author_id = $3 OR team_id = ANY($6::uuid[]))`;
     } else {
       visibilitySql = `(visibility = 'public' OR author_id = $3)`;
     }
+    // 向量版本闸门：结构化索引重建完成后，把 RAG_MIN_VERSION 指到 1 即可让旧向量下线；
+    // 改回 0 立刻回到旧行为（这是「重建 → 验证 → 原子切换」的落点）。
+    const versionSql = minVersion > 0 ? `AND embedding_version >= $5` : '';
 
     const rows = (await this.db.query(
       `
@@ -292,10 +394,12 @@ export class RagService extends RagPort implements OnModuleInit {
         content,
         source_type AS "sourceType",
         source_key AS "sourceKey",
+        heading_path AS "headingPath",
         1 - (embedding <=> $1::vector) AS score
       FROM ag_rag_chunks
       WHERE app_code = $2
         AND ${visibilitySql}
+        ${versionSql}
       ORDER BY embedding <=> $1::vector
       LIMIT $4
       `,
@@ -308,16 +412,25 @@ export class RagService extends RagPort implements OnModuleInit {
       content: string;
       sourceType: string;
       sourceKey: string | null;
+      headingPath: string[] | null;
       score: number;
     }>;
 
+    const picked =
+      minScore === null
+        ? rows
+        : rows.filter((row) => Number(row.score) >= minScore).slice(0, topK);
+
     return {
-      items: rows.map((row) => {
+      items: picked.map((row) => {
         const content = String(row.content ?? '').slice(0, 2000);
         const sourceType = row.sourceType ?? 'editorjs';
         const sourceKey = row.sourceKey?.trim() || undefined;
         const sourceName = attachmentName(content);
         const locate = locateForRagSource({ docId: row.docId, content });
+        const headingPath = Array.isArray(row.headingPath)
+          ? row.headingPath.filter((item): item is string => Boolean(item))
+          : [];
         return {
           docId: row.docId,
           title: row.title ?? '',
@@ -329,6 +442,7 @@ export class RagService extends RagPort implements OnModuleInit {
           ...(sourceKey ? { sourceKey } : {}),
           ...(sourceName ? { sourceName } : {}),
           ...(sourceType === 'image' && sourceKey ? { imageUrl: sourceKey } : {}),
+          ...(headingPath.length ? { headingPath } : {}),
           ...(locate ? { locate } : {}),
         };
       }),
@@ -476,6 +590,19 @@ function clampInt(raw: unknown, min: number, max: number, fallback: number): num
 
 function toVectorLiteral(values: number[]): string {
   return `[${values.join(',')}]`;
+}
+
+/**
+ * 分数下限：请求里显式给了就用请求的，否则用配置 RAG_MIN_SCORE。
+ * 两处都没有 → 返回 null，表示不做分数过滤（保持原有行为）。
+ */
+function resolveMinScore(payload: Record<string, unknown>): number | null {
+  const raw = payload.minScore;
+  if (raw === undefined || raw === null || raw === '') {
+    return ragMinScore();
+  }
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : ragMinScore();
 }
 
 function resolveSourceUrl(ref: string): string {

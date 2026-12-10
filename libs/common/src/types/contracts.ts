@@ -474,6 +474,8 @@ export interface AgentRagSource {
   sourceName?: string;
   /** 命中来自图片时的原图地址 */
   imageUrl?: string;
+  /** 该片段所属的标题路径（结构化索引才有） */
+  headingPath?: string[];
   /** 编辑器 Locate 组件直接使用的跳转目标 */
   locate?: WikiLocate;
 }

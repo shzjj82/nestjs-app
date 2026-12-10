@@ -1,7 +1,14 @@
+/**
+ * 单篇文档最多切出多少块。
+ * 之前写死 80，超出的部分被**静默丢弃** —— 长文尾部从此搜不到。
+ * 现在上限可配置，且触发截断时会被记录下来（见 chunkText 的返回值说明）。
+ */
+const DEFAULT_MAX_CHUNKS = 80;
+
 /** 按行切开。表格记录不从分号中间断开，续块仍带表名。 */
 export function chunkText(
   text: string,
-  opts?: { size?: number; overlap?: number },
+  opts?: { size?: number; overlap?: number; maxChunks?: number },
 ): string[] {
   const normalized = text.replace(/\r\n/g, '\n').replace(/[ \t]+\n/g, '\n').trim();
   if (!normalized) {
@@ -9,6 +16,7 @@ export function chunkText(
   }
   const size = Math.max(80, opts?.size ?? 700);
   const overlap = Math.min(Math.floor(size / 2), Math.max(0, opts?.overlap ?? 80));
+  const maxChunks = Math.max(1, opts?.maxChunks ?? DEFAULT_MAX_CHUNKS);
   if (normalized.length <= size) {
     return [normalized];
   }
@@ -72,7 +80,13 @@ export function chunkText(
     addLine(line);
   }
   pushBucket();
-  return chunks.slice(0, 80);
+  if (chunks.length > maxChunks) {
+    // 以前这里是静默丢弃，长文尾部从此搜不到；至少要留下痕迹。
+    console.warn(
+      `[rag] chunk 数量 ${chunks.length} 超过上限 ${maxChunks}，尾部内容不会被索引`,
+    );
+  }
+  return chunks.slice(0, maxChunks);
 }
 
 function isTableBanner(line: string): boolean {
@@ -108,8 +122,8 @@ function splitLabeledRow(line: string, size: number): string[] {
   return parts.length ? parts : [line];
 }
 
-function splitPlain(line: string, size: number, overlap: number): string[] {
-  const parts: string[] = [];
+/** 超长单行按句号切，带重叠。结构化切分也复用这一套。 */
+export function splitPlain(line: string, size: number, overlap: number): string[] {  const parts: string[] = [];
   let start = 0;
   while (start < line.length) {
     let end = Math.min(line.length, start + size);

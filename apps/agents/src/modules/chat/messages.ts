@@ -1,10 +1,14 @@
 import type { AgentChatAttachment, AgentChatRole } from '@app/common';
+import { ragHitScore } from '../../ai/env';
 import type { ChatTodo } from '../rag/rag-port';
 import { PROMPT_CODES, type PromptCode } from '../prompts/codes';
 
 /**
  * 余弦相似度达到这条线，才把片段当作知识库正文。
  * 低于此线的标题或待办名命中不交给模型，避免被当成资料。
+ *
+ * 取值走配置 RAG_HIT_SCORE，默认 0.5 —— 与之前的硬编码一致。
+ * 保留这个导出是为了不改动既有引用与测试。
  */
 export const RAG_HIT_SCORE = 0.5;
 
@@ -161,7 +165,7 @@ export type RagPolicy<T extends RagHit> = {
 /** 按命中分决定回答方式。未达标的片段不进入参考资料。 */
 export function applyRagPolicy<T extends RagHit>(sources: T[], query = ''): RagPolicy<T> {
   const grounded = sources
-    .filter((item) => Number(item.score) >= RAG_HIT_SCORE)
+    .filter((item) => Number(item.score) >= ragHitScore())
     .sort((a, b) => b.score - a.score);
   if (grounded.length > 0) {
     return {
