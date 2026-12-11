@@ -43,7 +43,13 @@ export class TodoReminder
   }
 
   onApplicationBootstrap() {
-    void this.remind(new Date(), 'catch-up');
+    // catch 一定要有：notify 不可用时这次调用会超时，未处理的 Promise 拒绝
+    // 会被 Node 当成 unhandledRejection，直接把整个 wiki 进程带崩
+    // （凌晨那一次在 arm() 里已经带了 catch，这里是同一条路径的启动版本）。
+    void this.remind(new Date(), 'catch-up').catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : 'remind failed';
+      this.logger.warn(`wiki 待办启动补发失败: ${message}`);
+    });
     this.arm();
   }
 

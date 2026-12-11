@@ -18,7 +18,11 @@
  */
 import { writeFileSync, mkdirSync } from 'fs';
 import { dirname, resolve } from 'path';
+import { config as loadEnv } from 'dotenv';
 import { Client } from 'pg';
+
+// 脚本自加载项目根 .env，直接跑就能用
+loadEnv({ path: resolve(process.cwd(), '.env') });
 
 /**
  * 文档库连接串。脚本不引项目内部模块，保持零依赖、任何环境都能跑。

@@ -26,7 +26,11 @@
  */
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
+import { config as loadEnv } from 'dotenv';
 import { Client } from 'pg';
+
+// 脚本自加载项目根 .env，直接跑就能用
+loadEnv({ path: resolve(process.cwd(), '.env') });
 
 /** 向量库连接串：AGENTS_DATABASE_URL → DATABASE_URL 换库名。 */
 function agentsDatabaseUrl(): string {
@@ -138,7 +142,7 @@ async function search(
     FROM ag_rag_chunks
     WHERE app_code = $2
       AND (visibility = 'public' OR (abs(hashtext(id::text)) % 100) < $5)
-      ${variant.minVersion > 0 ? 'AND embedding_version >= $4' : ''}
+      AND embedding_version >= $4
     ORDER BY embedding <=> $1::vector
     LIMIT $3`;
   try {
@@ -273,6 +277,15 @@ async function main() {
   };
 
   const variants: Variant[] = [base];
+
+  // 单组模式：--min-score=0.5 之类，用来标定阈值
+  const minScoreArg = arg('min-score');
+  if (minScoreArg !== undefined) {
+    base.minScore = Number(minScoreArg);
+    base.label = `minScore=${minScoreArg}（真实可见性，ef_search=100 + iterative_scan）`;
+    base.efSearch = 100;
+    base.iterativeScan = 'strict_order';
+  }
 
   if (hasFlag('compare')) {
     variants.push({

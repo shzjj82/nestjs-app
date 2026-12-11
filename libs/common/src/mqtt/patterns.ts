@@ -105,6 +105,11 @@ export const MQTT_PATTERNS = {
   WIKI_POST_FIND_ALL: 'wiki.post.findAll',
   WIKI_POST_FIND_SLUG: 'wiki.post.findSlug',
   WIKI_POST_FIND_ID: 'wiki.post.findId',
+  /**
+   * 文档在检索索引里的「有效可见范围」（祖先私有 → 子树不可见）。
+   * 由 wiki 统一计算，agents 索引时必须问它，不要只信 payload 里的 visibility。
+   */
+  WIKI_POST_EFFECTIVE_SCOPE: 'wiki.post.effectiveScope',
   WIKI_POST_CREATE: 'wiki.post.create',
   WIKI_POST_UPDATE: 'wiki.post.update',
   WIKI_POST_DELETE: 'wiki.post.delete',

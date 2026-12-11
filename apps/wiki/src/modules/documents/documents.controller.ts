@@ -89,6 +89,12 @@ export class DocumentsController {
     });
   }
 
+  @MessagePattern(sharePattern(MQTT_GROUPS.WIKI, MQTT_PATTERNS.WIKI_POST_EFFECTIVE_SCOPE))
+  @ApiDoc({ name: '文档有效可见范围', description: '检索索引用：祖先私有时按祖先归属标记' })
+  async effectiveScope(payload: Record<string, unknown>) {
+    return this.posts.effectiveScope(requiredString(payload.docId, 'docId'));
+  }
+
   @MessagePattern(sharePattern(MQTT_GROUPS.WIKI, MQTT_PATTERNS.WIKI_POST_FIND_ID))
   @ApiDoc({ name: '按 ID 查看文档', description: '工作区按 id 读取，含祖先链' })
   async findId(payload: Record<string, unknown>) {

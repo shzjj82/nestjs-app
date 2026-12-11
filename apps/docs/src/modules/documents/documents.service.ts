@@ -292,6 +292,40 @@ export class DocumentsService {
     return row ? this.toPost(row) : null;
   }
 
+  /**
+   * 这个文档在检索索引里的「有效可见范围」。
+   *
+   * 列表规则是「父私有 → 子树整棵隐藏」，索引不能只记文档自身的 visibility：
+   * 父私有、子 public 时子页面会被标成 public，检索时任何登录用户都能搜到
+   * 别人的私有内容 —— 与列表矛盾。沿祖先链找出最近的私有祖先，按它的归属标记。
+   */
+  async effectiveScope(postId: string): Promise<{
+    visibility: 'public' | 'private';
+    authorId: string | null;
+    teamId: string | null;
+  }> {
+    const row = await this.posts.findOne({ where: { id: postId } });
+    if (!row) {
+      return { visibility: 'private', authorId: null, teamId: null };
+    }
+    const ancestors = await this.listAncestors(postId, true);
+    const blocked = ancestors.filter((item) => item.visibility === 'private');
+    if (!blocked.length) {
+      return {
+        visibility: row.visibility === 'public' ? 'public' : 'private',
+        authorId: row.authorId,
+        teamId: row.teamId,
+      };
+    }
+    // listAncestors 是根在前、离本文档最近的在最后
+    const nearest = blocked[blocked.length - 1]!;
+    return {
+      visibility: 'private',
+      authorId: nearest.authorId ?? row.authorId,
+      teamId: nearest.teamId ?? row.teamId,
+    };
+  }
+
   async listAncestors(
     postId: string,
     includePrivate: boolean,

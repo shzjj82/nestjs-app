@@ -14,3 +14,9 @@ web/admin/.next
 web/admin/node_modules
 .cursor
 .workbuddy
+
+# 生产数据导出与本地备份（含真实业务数据，勿入库）
+.tmp-prod/
+.tmp-backup/
+# 评测集由生产文档派生，含真实内容片段，默认不入库（如需共享请人工脱敏后单独提交）
+eval/

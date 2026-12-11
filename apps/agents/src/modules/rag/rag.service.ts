@@ -92,6 +92,14 @@ export class RagService extends RagPort implements OnModuleInit {
       return { chunks: 0 };
     }
 
+    // 可见性以 wiki 的判定为准：文档列表里「父私有 → 子树整棵隐藏」，
+    // 只信 payload 里的 visibility 会把「父私有的 public 子页面」标成 public，
+    // 检索时任何登录用户都能搜到别人的私有内容。拿不到就按不可见处理。
+    const scope = await this.effectiveScope(input);
+    input.authorId = scope.authorId;
+    input.teamId = scope.teamId;
+    input.visibility = scope.visibility === 'public' ? 'public' : 'private';
+
     const bodyText = editorJsToText(input.body, input.title, input.summary);
     const attachments = editorJsAttachments(input.body);
     const unresolved = editorJsUnresolvedAttachments(input.body);
@@ -239,7 +247,7 @@ export class RagService extends RagPort implements OnModuleInit {
     if (rows.length) {
       const params: unknown[] = [];
       const values = rows.map((row, index) => {
-        const base = index * 18;
+        const base = index * 19;
         params.push(
           randomUUID(),
           input.appCode,
@@ -255,12 +263,13 @@ export class RagService extends RagPort implements OnModuleInit {
           row.item.content,
           toVectorLiteral(row.vec),
           now,
+          now,
           row.item.path.length ? row.item.path : null,
           row.item.blockId,
           structured ? 1 : 0,
           now,
         );
-        return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11}, $${base + 12}, $${base + 13}::vector, $${base + 14}, $${base + 15}::text[], $${base + 16}, $${base + 17}, $${base + 18})`;
+        return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11}, $${base + 12}, $${base + 13}::vector, $${base + 14}, $${base + 15}, $${base + 16}::text[], $${base + 17}, $${base + 18}, $${base + 19})`;
       });
       await this.db.query(
         `
@@ -382,7 +391,8 @@ export class RagService extends RagPort implements OnModuleInit {
     }
     // 向量版本闸门：结构化索引重建完成后，把 RAG_MIN_VERSION 指到 1 即可让旧向量下线；
     // 改回 0 立刻回到旧行为（这是「重建 → 验证 → 原子切换」的落点）。
-    const versionSql = minVersion > 0 ? `AND embedding_version >= $5` : '';
+    // 这条条件必须恒定存在 —— 否则 $5 不出现在 SQL 里，参数个数就对不上。
+    const versionSql = `AND embedding_version >= $5`;
 
     const rows = (await this.db.query(
       `
@@ -496,6 +506,46 @@ export class RagService extends RagPort implements OnModuleInit {
         `chat todos unavailable: ${err instanceof Error ? err.message : String(err)}`,
       );
       return { available: false, items: [] };
+    }
+  }
+
+  /**
+   * 向 wiki 问这篇文档在检索里的有效可见范围。
+   * wiki 是判定的唯一来源（列表与索引必须一致）；问不到就按不可见处理 ——
+   * 宁可搜不到，也不能把别人的私有内容暴露出去。
+   */
+  private async effectiveScope(input: IndexPayload): Promise<{
+    visibility: string;
+    authorId: string | null;
+    teamId: string | null;
+  }> {
+    try {
+      const raw = await lastValueFrom(
+        this.wiki
+          .send(MQTT_PATTERNS.WIKI_POST_EFFECTIVE_SCOPE, {
+            docId: input.docId,
+            _bizCode: input.appCode,
+          })
+          .pipe(timeout(8000)),
+      );
+      const data = asRecord(raw);
+      const visibility = data.visibility === 'public' ? 'public' : 'private';
+      return {
+        visibility,
+        authorId: optionalString(data.authorId) ?? null,
+        teamId: optionalString(data.teamId) ?? null,
+      };
+    } catch (err) {
+      this.logger.warn(
+        `effective scope unavailable for ${input.docId}, treat as private: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return {
+        visibility: 'private',
+        authorId: input.authorId,
+        teamId: input.teamId,
+      };
     }
   }
 
