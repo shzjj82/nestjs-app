@@ -9,11 +9,11 @@ import {
   optionalString,
   rpcFail,
   unwrapData,
+  RagIndexNotify,
 } from '@app/common';
 import { lastValueFrom } from 'rxjs';
 import { timeout } from 'rxjs/operators';
 import { DocumentsService } from '../documents/documents.service';
-import { RagNotify } from '../documents/rag-notify';
 import { TeamAccess } from '../documents/team-access';
 import {
   asData,
@@ -37,7 +37,7 @@ export class TodosService implements OnModuleInit {
     private readonly posts: DocumentsService,
     private readonly teams: TeamAccess,
     @Inject(NOTIFY_CLIENT) private readonly notify: ClientProxy,
-    private readonly rag: RagNotify,
+    private readonly rag: RagIndexNotify,
   ) {}
 
   async onModuleInit() {

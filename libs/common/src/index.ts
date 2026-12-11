@@ -18,6 +18,7 @@ export * from './log/handle-log';
 export * from './mqtt/broker';
 export * from './mqtt/bus';
 export * from './mqtt/patterns';
+export * from './rag/index-notify';
 export * from './redis/client';
 export * from './redis/module';
 export * from './rpc/parse';

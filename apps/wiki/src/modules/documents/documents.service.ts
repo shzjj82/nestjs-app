@@ -18,7 +18,7 @@ import {
   type EditorJsDocument,
 } from '@app/common';
 import { DocumentEntity } from '../../entities';
-import { ANCESTOR_CHAIN_SQL, privateAncestorBlocks } from '@app/common';
+import { ANCESTOR_CHAIN_SQL, effectiveIndexScope, privateAncestorBlocks } from '@app/common';
 import { appendPageLinkBlock, stripPageLinkBlock } from '@app/common';
 import {
   applyDocumentVisibility,
@@ -331,43 +331,15 @@ export class DocumentsService {
   }
 
   /**
-   * 这个文档在检索索引里的「有效可见范围」。
-   *
-   * 列表规则是「父私有 → 子树整棵隐藏」（applyDocumentVisibility 的 under_hidden 递归），
-   * 所以索引不能只记文档自身的 visibility：父私有、子 public 时，子页面会被标成
-   * public，检索时任何登录用户都能搜到它的内容 —— 与列表矛盾，等于绕过列表
-   * 直接读别人的私有子树。
-   *
-   * 这里沿祖先链找出最近的私有祖先，把该文档按那个祖先的归属标记：
-   * 只有祖先作者（或其团队成员）能检索到，与列表可见范围对齐。
-   *
-   * 任何调用方（wiki 自己的索引通知、批量重建脚本、agents 索引）都应以此为准。
+   * 检索索引用的有效可见范围。规则在 effectiveIndexScope。
+   * 只走祖先链那一条 SQL，不把祖先展开成列表项。
    */
-  async effectiveScope(postId: string): Promise<{
-    visibility: 'public' | 'private';
-    authorId: string | null;
-    teamId: string | null;
-  }> {
+  async effectiveScope(postId: string) {
     const row = await this.posts.findOne({ where: { id: postId } });
     if (!row) {
-      return { visibility: 'private', authorId: null, teamId: null };
+      return { visibility: 'private' as const, authorId: null, teamId: null };
     }
-    const ancestors = await this.listAncestors(postId, true);
-    const blocked = ancestors.filter((item) => item.visibility === 'private');
-    if (!blocked.length) {
-      return {
-        visibility: row.visibility === 'public' ? 'public' : 'private',
-        authorId: row.authorId,
-        teamId: row.teamId,
-      };
-    }
-    // listAncestors 是根在前、离本文档最近的在最后
-    const nearest = blocked[blocked.length - 1]!;
-    return {
-      visibility: 'private',
-      authorId: nearest.authorId ?? row.authorId,
-      teamId: nearest.teamId ?? row.teamId,
-    };
+    return effectiveIndexScope(row, await this.ancestorChain(postId));
   }
 
   async listAncestors(

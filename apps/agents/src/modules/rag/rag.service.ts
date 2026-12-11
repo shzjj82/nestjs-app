@@ -100,7 +100,6 @@ export class RagService extends RagPort implements OnModuleInit {
     input.teamId = scope.teamId;
     input.visibility = scope.visibility === 'public' ? 'public' : 'private';
 
-    const bodyText = editorJsToText(input.body, input.title, input.summary);
     const attachments = editorJsAttachments(input.body);
     const unresolved = editorJsUnresolvedAttachments(input.body);
     if (unresolved.length) {
@@ -245,42 +244,8 @@ export class RagService extends RagPort implements OnModuleInit {
       }
     }
     if (rows.length) {
-      const params: unknown[] = [];
-      const values = rows.map((row, index) => {
-        const base = index * 19;
-        params.push(
-          randomUUID(),
-          input.appCode,
-          input.authorId,
-          input.teamId,
-          input.visibility,
-          input.docId,
-          input.slug,
-          input.title,
-          row.item.sourceType,
-          row.item.sourceKey,
-          row.item.chunkIndex,
-          row.item.content,
-          toVectorLiteral(row.vec),
-          now,
-          now,
-          row.item.path.length ? row.item.path : null,
-          row.item.blockId,
-          structured ? 1 : 0,
-          now,
-        );
-        return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11}, $${base + 12}, $${base + 13}::vector, $${base + 14}, $${base + 15}, $${base + 16}::text[], $${base + 17}, $${base + 18}, $${base + 19})`;
-      });
-      await this.db.query(
-        `
-        INSERT INTO ag_rag_chunks (
-          id, app_code, author_id, team_id, visibility, doc_id, slug, title,
-          source_type, source_key, chunk_index, content, embedding, created_at, updated_at,
-          heading_path, source_block_id, embedding_version, indexed_at
-        ) VALUES ${values.join(', ')}
-        `,
-        params,
-      );
+      const { sql, params } = chunkInsert(rows, input, structured, now);
+      await this.db.query(sql, params);
     }
     this.logger.log(
       `indexed doc ${input.docId} chunks=${prepared.length} version=${structured ? 1 : 0}`,
@@ -636,6 +601,89 @@ function clampInt(raw: unknown, min: number, max: number, fallback: number): num
     return fallback;
   }
   return Math.min(max, Math.max(min, Math.floor(n)));
+}
+
+const CHUNK_COLUMNS = [
+  'id',
+  'app_code',
+  'author_id',
+  'team_id',
+  'visibility',
+  'doc_id',
+  'slug',
+  'title',
+  'source_type',
+  'source_key',
+  'chunk_index',
+  'content',
+  'embedding',
+  'created_at',
+  'updated_at',
+  'heading_path',
+  'source_block_id',
+  'embedding_version',
+  'indexed_at',
+] as const;
+
+const CHUNK_CAST: Partial<Record<(typeof CHUNK_COLUMNS)[number], string>> = {
+  embedding: '::vector',
+  heading_path: '::text[]',
+};
+
+/** 列名和参数按同一份清单生成，避免占位符个数和列对不上。 */
+function chunkInsert(
+  rows: Array<{
+    item: {
+      sourceType: string;
+      sourceKey: string | null;
+      chunkIndex: number;
+      content: string;
+      path: string[];
+      blockId: string | null;
+    };
+    vec: number[];
+  }>,
+  input: IndexPayload,
+  structured: boolean,
+  now: Date,
+): { sql: string; params: unknown[] } {
+  const params: unknown[] = [];
+  const tuples = rows.map((row) => {
+    const values: unknown[] = [
+      randomUUID(),
+      input.appCode,
+      input.authorId,
+      input.teamId,
+      input.visibility,
+      input.docId,
+      input.slug,
+      input.title,
+      row.item.sourceType,
+      row.item.sourceKey,
+      row.item.chunkIndex,
+      row.item.content,
+      toVectorLiteral(row.vec),
+      now,
+      now,
+      row.item.path.length ? row.item.path : null,
+      row.item.blockId,
+      structured ? 1 : 0,
+      now,
+    ];
+    if (values.length !== CHUNK_COLUMNS.length) {
+      throw new Error(`rag insert columns ${CHUNK_COLUMNS.length} != values ${values.length}`);
+    }
+    const base = params.length;
+    params.push(...values);
+    const placeholders = CHUNK_COLUMNS.map(
+      (column, index) => `$${base + index + 1}${CHUNK_CAST[column] ?? ''}`,
+    );
+    return `(${placeholders.join(', ')})`;
+  });
+  return {
+    sql: `INSERT INTO ag_rag_chunks (${CHUNK_COLUMNS.join(', ')}) VALUES ${tuples.join(', ')}`,
+    params,
+  };
 }
 
 function toVectorLiteral(values: number[]): string {

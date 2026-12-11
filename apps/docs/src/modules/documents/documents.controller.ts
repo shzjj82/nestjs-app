@@ -13,7 +13,7 @@ import {
 } from '@app/common';
 import { removedAttachmentKeys } from '@app/common';
 import { DocumentsService } from './documents.service';
-import { RagNotify } from './rag-notify';
+import { RagIndexNotify } from '@app/common';
 import { TeamAccess } from './team-access';
 import {
   isTreeView,
@@ -28,7 +28,7 @@ export class DocumentsController {
   constructor(
     private readonly posts: DocumentsService,
     private readonly teamAccess: TeamAccess,
-    private readonly rag: RagNotify,
+    private readonly rag: RagIndexNotify,
   ) {}
 
   @MessagePattern(sharePattern(MQTT_GROUPS.DOCS, MQTT_PATTERNS.DOC_POST_FIND_ALL))

@@ -14,7 +14,7 @@ import {
 import { OpLogService } from '../oplog/op-log.service';
 import { removedAttachmentKeys } from '@app/common';
 import { DocumentsService } from './documents.service';
-import { RagNotify } from './rag-notify';
+import { RagIndexNotify } from '@app/common';
 import { TeamAccess } from './team-access';
 import { TodoPageCleanup } from './todo-page-cleanup';
 import { WorkspaceRead } from './workspace-read';
@@ -31,7 +31,7 @@ export class DocumentsController {
   constructor(
     private readonly posts: DocumentsService,
     private readonly teamAccess: TeamAccess,
-    private readonly rag: RagNotify,
+    private readonly rag: RagIndexNotify,
     private readonly todoPages: TodoPageCleanup,
     private readonly workspace: WorkspaceRead,
     private readonly opLogs: OpLogService,

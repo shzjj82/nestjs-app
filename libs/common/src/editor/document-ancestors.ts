@@ -26,6 +26,36 @@ ORDER BY depth ASC`;
  * 无 viewerId：任意 private 祖先即不可见。
  * 有 viewerId：仅「private 且非本人、也不在可读团队」的祖先才阻断。
  */
+export type IndexScope = {
+  visibility: 'public' | 'private';
+  authorId: string | null;
+  teamId: string | null;
+};
+
+/**
+ * 检索索引用的有效可见范围。祖先链必须是「离自己最近的在前」。
+ * 最近的私有祖先决定归属；没有私有祖先时用文档自己的可见性。
+ * 列表规则是父私有则整棵子树隐藏，索引必须跟这条对齐。
+ */
+export function effectiveIndexScope(
+  self: { visibility: string; authorId: string | null; teamId: string | null },
+  ancestorsNearestFirst: readonly AncestorNode[],
+): IndexScope {
+  const nearest = ancestorsNearestFirst.find((node) => node.visibility === 'private');
+  if (!nearest) {
+    return {
+      visibility: self.visibility === 'public' ? 'public' : 'private',
+      authorId: self.authorId,
+      teamId: self.teamId,
+    };
+  }
+  return {
+    visibility: 'private',
+    authorId: nearest.authorId ?? self.authorId,
+    teamId: nearest.teamId ?? self.teamId,
+  };
+}
+
 export function privateAncestorBlocks(
   chain: readonly AncestorNode[],
   viewerId?: string,
