@@ -17,7 +17,6 @@ import { DataSource, Repository } from 'typeorm';
 import {
   Actor,
   ApprovalType,
-  AuditResult,
   internalPayload,
   isOrderStatus,
   OrderItemInput,
@@ -49,6 +48,12 @@ import {
 } from './order-scope';
 import { readOrderLines } from './order-items';
 import { toOrderView } from './order-view';
+import {
+  buildOrderPatch,
+  persistOrderSideEffects,
+  writeOrderEvent,
+  type WxTransferResult,
+} from './order-effects';
 import { isCustomerOnly, requireStaff } from '../../domain';
 
 const ACTION_TITLES: Record<OrderAction, string> = {
@@ -78,16 +83,6 @@ const NOTICE_SCENES: Partial<Record<OrderAction, string>> = {
   return: 'RETURN',
 };
 
-interface WxTransferResult {
-  mchId: string;
-  appId: string;
-  outBillNo: string;
-  transferBillNo: string | null;
-  state: string;
-  packageInfo: string | null;
-  failReason: string | null;
-}
-
 /** 各场景要展示的金额字段 */
 const NOTICE_AMOUNT_FIELD: Record<string, keyof RecycleOrderEntity> = {
   PRICE_OFFERED: 'bOfferPrice',
@@ -116,31 +111,6 @@ function sanitizePayload(
     }
   }
   return out;
-}
-
-function readStringArray(value: unknown, max = 20): string[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  return value
-    .filter((item): item is string => typeof item === 'string')
-    .slice(0, max);
-}
-
-function readAuditItems(
-  value: unknown,
-): Array<{ name: string; pass: boolean; note?: string }> {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  return value.map((entry) => {
-    const row = (entry ?? {}) as Record<string, unknown>;
-    return {
-      name: typeof row.name === 'string' ? row.name : '',
-      pass: row.pass === true,
-      note: optionalString(row.note),
-    };
-  });
 }
 
 function genOrderCode(): string {
@@ -422,7 +392,7 @@ export class OrdersService {
           }),
         ),
       );
-      await this.writeEvent(
+      await writeOrderEvent(
         manager,
         order,
         'create',
@@ -462,13 +432,7 @@ export class OrdersService {
     }
     const view: OrderView = options.internal
       ? 'staff'
-      : resolveOrderViewForAction(
-          actor,
-          bizCode,
-          order,
-          action,
-          payload.view,
-        );
+      : resolveOrderViewForAction(actor, bizCode, order, action, payload.view);
     if (!canAccessOrder(actor, bizCode, order, view)) {
       rpcFail(404, '订单不存在');
     }
@@ -547,7 +511,7 @@ export class OrdersService {
         rpcFail(409, '订单已被其他人更新，请刷新后重试');
       }
 
-      const patch = this.buildPatch(
+      const patch = buildOrderPatch(
         authorized.action,
         locked,
         workPayload,
@@ -573,13 +537,13 @@ export class OrdersService {
       const saved = await manager.findOneOrFail(RecycleOrderEntity, {
         where: { id: locked.id },
       });
-      await this.persistSideEffects(
+      await persistOrderSideEffects(
         manager,
         saved,
         authorized.action,
         workPayload,
       );
-      await this.writeEvent(
+      await writeOrderEvent(
         manager,
         saved,
         authorized.action,
@@ -684,10 +648,7 @@ export class OrdersService {
         rpcFail(409, '转账已到账，请调用 sync_transfer 完结订单');
       }
       if (wx.state === 'FAIL' || wx.state === 'CANCELLED') {
-        rpcFail(
-          409,
-          `微信转账已失败（${wx.state}），请重新发起收款`,
-        );
+        rpcFail(409, `微信转账已失败（${wx.state}），请重新发起收款`);
       }
       if (wx.packageInfo && wx.packageInfo !== order.transferPackageInfo) {
         await this.orders.update(
@@ -766,11 +727,7 @@ export class OrdersService {
     return resolveOrderView(actor, bizCode, order, payload.view);
   }
 
-  private toView(
-    order: RecycleOrderEntity,
-    actor: Actor,
-    view: OrderView,
-  ) {
+  private toView(order: RecycleOrderEntity, actor: Actor, view: OrderView) {
     const lens = actorForOrderView(actor, view);
     return toOrderView(
       order,
@@ -970,153 +927,6 @@ export class OrdersService {
       quantity: line.quantity,
       price: line.price,
     }));
-  }
-
-  /** 动作带来的业务字段变更；状态本身由策略引擎决定，这里不碰 */
-  private buildPatch(
-    action: OrderAction,
-    order: RecycleOrderEntity,
-    payload: Record<string, unknown>,
-    actor: Actor,
-  ): Partial<RecycleOrderEntity> {
-    switch (action) {
-      case 'submit':
-        return {
-          logisticsNo: requiredString(payload.logisticsNo, 'logisticsNo'),
-          logisticsCompany: optionalString(payload.logisticsCompany) ?? null,
-          screenshots: readStringArray(payload.screenshots),
-        };
-      case 'receive':
-        return order.assignedAgentId ? {} : { assignedAgentId: actor.userId };
-      case 'evaluate':
-        return {
-          bOfferPrice: Number(payload.price),
-          bEvalNote: optionalString(payload.note) ?? null,
-          internalNote: optionalString(payload.internalNote) ?? null,
-        };
-      case 'reject_inspect':
-        return { bEvalNote: optionalString(payload.note) ?? null };
-      case 'negotiate':
-        return { negotiatePrice: Number(payload.price) };
-      case 'accept':
-        return { finalPrice: order.bOfferPrice };
-      case 'transfer': {
-        const wx = payload._wxTransfer as WxTransferResult | undefined;
-        if (!wx) {
-          rpcFail(500, '缺少微信转账结果');
-        }
-        return {
-          transferBillNo: wx.outBillNo,
-          transferWxBillNo: wx.transferBillNo,
-          transferPackageInfo: wx.packageInfo,
-          transferState: wx.state,
-          paidAt: wx.state === 'SUCCESS' ? new Date() : null,
-        };
-      }
-      case 'sync_transfer': {
-        const wx = payload._wxTransfer as WxTransferResult | undefined;
-        return {
-          transferState: wx?.state ?? 'SUCCESS',
-          transferWxBillNo: wx?.transferBillNo ?? order.transferWxBillNo,
-          transferPackageInfo: null,
-          paidAt: new Date(),
-        };
-      }
-      case 'return':
-        return {
-          returnLogisticsNo: requiredString(
-            payload.returnLogisticsNo,
-            'returnLogisticsNo',
-          ),
-        };
-      case 'decide': {
-        const decision = optionalString(payload.decision);
-        if (decision === 'accept') {
-          return {
-            bOfferPrice: order.negotiatePrice,
-            finalPrice: order.negotiatePrice,
-            negotiatePrice: null,
-          };
-        }
-        if (decision === 'reprice') {
-          return { bOfferPrice: Number(payload.price), negotiatePrice: null };
-        }
-        return { negotiatePrice: null };
-      }
-      default:
-        return {};
-    }
-  }
-
-  private async persistSideEffects(
-    manager: import('typeorm').EntityManager,
-    order: RecycleOrderEntity,
-    action: OrderAction,
-    payload: Record<string, unknown>,
-  ) {
-    if (action === 'evaluate') {
-      const price = Number(payload.price);
-      await manager.upsert(
-        RecycleAuditReportEntity,
-        {
-          orderId: order.id,
-          result:
-            price >= order.estimatePrice
-              ? AuditResult.APPROVED
-              : AuditResult.PRICE_CHANGE,
-          items: readAuditItems(payload.items),
-          note: optionalString(payload.note) ?? null,
-          internalNote: optionalString(payload.internalNote) ?? null,
-          suggestedPrice: price,
-          photos: readStringArray(payload.photos),
-        },
-        ['orderId'],
-      );
-      return;
-    }
-    if (action === 'reject_inspect') {
-      await manager.upsert(
-        RecycleAuditReportEntity,
-        {
-          orderId: order.id,
-          result: AuditResult.REJECTED,
-          items: [],
-          note: optionalString(payload.note) ?? null,
-          internalNote: null,
-          suggestedPrice: null,
-          photos: readStringArray(payload.photos),
-        },
-        ['orderId'],
-      );
-    }
-  }
-
-  private async writeEvent(
-    manager: import('typeorm').EntityManager,
-    order: RecycleOrderEntity,
-    action: string,
-    actor: Actor | null,
-    from: OrderStatus | null,
-    to: OrderStatus,
-    title: string,
-    note: string | null,
-    payload: Record<string, unknown>,
-  ) {
-    await manager.save(
-      RecycleOrderEventEntity,
-      manager.create(RecycleOrderEventEntity, {
-        orderId: order.id,
-        bizCode: order.bizCode,
-        action,
-        fromStatus: from,
-        toStatus: to,
-        actorId: actor?.userId ?? null,
-        actorRoles: actor?.roles ?? [],
-        title,
-        note,
-        payload,
-      }),
-    );
   }
 
   private publishApprovalRequest(

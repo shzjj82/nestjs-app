@@ -1,50 +1,25 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { randomUUID } from 'crypto';
 import { DataSource, Repository } from 'typeorm';
 import { CategoriesService } from '../categories/categories.service';
 import { rpcFail } from '@app/common';
 import { resolveDocKind, type DocKind } from '@app/common';
 import {
-  bodyHasBlocks,
   normalizeEditorDocument,
-  propsWithTags,
-  starterArticleDocument,
   tagsFromProps,
   type Category,
   type CategoryKind,
   type DocPost,
   type DocPostListItem,
-  type EditorJsDocument,
 } from '@app/common';
 import { DocumentEntity } from '../../entities';
-import { ANCESTOR_CHAIN_SQL, privateAncestorBlocks } from '@app/common';
-import { appendPageLinkBlock, stripPageLinkBlock } from '@app/common';
+import { DocumentTree } from './document-tree';
+import { DocumentWrite, type WriteInput } from './document-write';
 import {
   applyDocumentVisibility,
   applyWorkspaceAuthor,
   type VisibilityFilter,
 } from './document-visibility';
-import type { DocVisibility } from '@app/common';
-
-type WriteInput = {
-  appCode: string;
-  id?: string;
-  title: string;
-  slug?: string;
-  type: string;
-  kind?: DocKind;
-  parentId?: string | null;
-  treeSort?: number;
-  summary: string;
-  coverUrl: string;
-  props?: Record<string, unknown>;
-  tags?: string[];
-  body: EditorJsDocument;
-  visibility?: DocVisibility;
-  authorId?: string | null;
-  teamId?: string | null;
-};
 
 const LIST_COLUMNS = [
   'post.id',
@@ -70,12 +45,26 @@ const LIST_COLUMNS = [
 
 @Injectable()
 export class DocumentsService {
+  private readonly tree: DocumentTree;
+  private readonly writes: DocumentWrite;
+
   constructor(
     @InjectRepository(DocumentEntity)
     private readonly posts: Repository<DocumentEntity>,
     private readonly categories: CategoriesService,
     private readonly dataSource: DataSource,
-  ) {}
+  ) {
+    this.tree = new DocumentTree(this.posts, (id) => this.findById(id));
+    this.writes = new DocumentWrite({
+      posts: this.posts,
+      categories: this.categories,
+      dataSource: this.dataSource,
+      tree: this.tree,
+      findById: (id) => this.findById(id),
+      assertArticleOwner: (post, actorId, teams) =>
+        this.assertArticleOwner(post, actorId, teams),
+    });
+  }
 
   async toPost(row: DocumentEntity): Promise<DocPost> {
     const categories = await this.categoryIndex(row.appCode);
@@ -107,7 +96,8 @@ export class DocumentsService {
       summary: row.summary,
       coverUrl: row.coverUrl,
       props: { ...props },
-      tags: fromProps.length > 0 ? fromProps : row.category ? [row.category] : [],
+      tags:
+        fromProps.length > 0 ? fromProps : row.category ? [row.category] : [],
       bodyFormat: row.bodyFormat || 'editorjs',
       authorId: row.authorId ?? null,
       teamId: row.teamId ?? null,
@@ -123,7 +113,10 @@ export class DocumentsService {
     return new Map(rows.map((item) => [item.slug, item]));
   }
 
-  private async mapList(appCode: string, rows: DocumentEntity[]): Promise<DocPostListItem[]> {
+  private async mapList(
+    appCode: string,
+    rows: DocumentEntity[],
+  ): Promise<DocPostListItem[]> {
     if (!rows.length) {
       return [];
     }
@@ -158,7 +151,12 @@ export class DocumentsService {
     } else if (opts.authorId) {
       qb.andWhere('post.authorId = :authorId', { authorId: opts.authorId });
     }
-    applyDocumentVisibility(qb, opts.visibilityFilter, opts.viewerId, opts.readableTeamIds);
+    applyDocumentVisibility(
+      qb,
+      opts.visibilityFilter,
+      opts.viewerId,
+      opts.readableTeamIds,
+    );
     if (opts.docKind) {
       qb.andWhere('post.kind = :docKind', { docKind: opts.docKind });
     }
@@ -195,9 +193,10 @@ export class DocumentsService {
     if (opts.treeOrder) {
       qb.orderBy('post.treeSort', 'ASC').addOrderBy('post.createdAt', 'ASC');
     } else {
-      qb
-        .orderBy('post.publishedAt', 'DESC', 'NULLS LAST')
-        .addOrderBy('post.createdAt', 'DESC');
+      qb.orderBy('post.publishedAt', 'DESC', 'NULLS LAST').addOrderBy(
+        'post.createdAt',
+        'DESC',
+      );
     }
     let offset = 0;
     if (opts.pageSize && opts.pageSize > 0) {
@@ -209,7 +208,9 @@ export class DocumentsService {
       qb.take(Math.min(opts.limit, 100));
     }
     const { entities, raw } = await qb.getRawAndEntities();
-    let total = entities.length ? Number(raw[0]?.full_count ?? entities.length) : 0;
+    let total = entities.length
+      ? Number(raw[0]?.full_count ?? entities.length)
+      : 0;
     if (!entities.length && offset > 0) {
       total = await filtered.getCount();
     }
@@ -259,7 +260,11 @@ export class DocumentsService {
   async findBySlug(
     appCode: string,
     slug: string,
-    opts: { mode: 'public' | 'feed' | 'any'; viewerId?: string; readableTeamIds?: string[] },
+    opts: {
+      mode: 'public' | 'feed' | 'any';
+      viewerId?: string;
+      readableTeamIds?: string[];
+    },
   ): Promise<DocPost | null> {
     const row = await this.posts.findOne({ where: { appCode, slug } });
     if (!row) {
@@ -270,18 +275,30 @@ export class DocumentsService {
       return post;
     }
     if (opts.mode === 'public') {
-      if (post.visibility !== 'public' || (await this.hasPrivateAncestor(post.id))) {
+      if (
+        post.visibility !== 'public' ||
+        (await this.tree.hasPrivateAncestor(post.id))
+      ) {
         return null;
       }
       return post;
     }
     // feed：私有仅本人可见；祖先私有且非本人则不可见
-    const inTeam = Boolean(post.teamId && opts.readableTeamIds?.includes(post.teamId));
-    const visible = Boolean(opts.viewerId && post.authorId === opts.viewerId) || inTeam;
+    const inTeam = Boolean(
+      post.teamId && opts.readableTeamIds?.includes(post.teamId),
+    );
+    const visible =
+      Boolean(opts.viewerId && post.authorId === opts.viewerId) || inTeam;
     if (post.visibility === 'private' && !visible) {
       return null;
     }
-    if (await this.hasPrivateAncestor(post.id, opts.viewerId, opts.readableTeamIds)) {
+    if (
+      await this.tree.hasPrivateAncestor(
+        post.id,
+        opts.viewerId,
+        opts.readableTeamIds,
+      )
+    ) {
       return null;
     }
     return post;
@@ -296,7 +313,7 @@ export class DocumentsService {
     postId: string,
     includePrivate: boolean,
   ): Promise<DocPostListItem[]> {
-    const chain = await this.ancestorChain(postId);
+    const chain = await this.tree.ancestorChain(postId);
     const ids: string[] = [];
     for (const node of chain) {
       if (!includePrivate && node.visibility === 'private') {
@@ -324,410 +341,32 @@ export class DocumentsService {
     });
   }
 
-  async create(input: WriteInput): Promise<DocPost> {
-    const appCode = input.appCode;
-    const docKind = resolveDocKind(input.kind);
-    const parentId = await this.resolveParent(appCode, input.parentId);
-    const visibility = this.resolveVisibility(parentId, input.visibility);
-    const rawTags =
-      input.tags !== undefined
-        ? tagsFromProps(propsWithTags({}, input.tags))
-        : tagsFromProps(input.props);
-    const tagSlugs = parentId
-      ? rawTags
-      : await this.categories.resolveExistingSlugs(appCode, rawTags);
-    const fallbackType = '';
-    const resolvedType = parentId
-      ? input.type || fallbackType
-      : tagSlugs[0] && (await this.categories.findBySlug(appCode, tagSlugs[0]))
-        ? tagSlugs[0]
-        : ((await this.categories.findBySlug(appCode, input.type))?.slug ?? fallbackType);
-    const categoryRow = await this.categories.findBySlug(appCode, resolvedType);
-    const now = new Date();
-    const id = isUuid(input.id) ? input.id : randomUUID();
-    const slug = await this.uniqueSlug(appCode, input.slug || input.title || docKind);
-    const props = parentId
-      ? input.tags !== undefined
-        ? propsWithTags(input.props, input.tags)
-        : { ...(input.props ?? {}) }
-      : propsWithTags(input.props, tagSlugs);
-    await this.posts.save(
-      this.posts.create({
-        id,
-        appCode,
-        slug,
-        title: input.title,
-        kind: docKind,
-        category: resolvedType,
-        categoryId: categoryRow?.id ?? null,
-        parentId,
-        treeSort:
-          typeof input.treeSort === 'number'
-            ? input.treeSort
-            : await this.nextTreeSort(appCode, parentId, docKind),
-        summary: input.summary,
-        coverUrl: input.coverUrl,
-        props,
-        bodyFormat: 'editorjs',
-        body: input.body as unknown as Record<string, unknown>,
-        authorId: input.authorId ?? null,
-        teamId: input.teamId ?? null,
-        visibility,
-        publishedAt: visibility === 'public' ? now : null,
-      }),
-    );
-    const created = await this.findById(id);
-    if (!created) {
-      rpcFail(500, 'SERVER_ERROR');
-    }
-    return created;
+  create(input: WriteInput) {
+    return this.writes.create(input);
   }
 
-  async update(
-    id: string,
-    input: WriteInput,
-    writableTeamIds?: readonly string[],
-  ): Promise<DocPost | null> {
-    const existing = await this.findById(id);
-    if (!existing) {
-      return null;
-    }
-    this.assertArticleOwner(existing, input.authorId ?? undefined, writableTeamIds);
-    // 旧文无作者时，首次由当前用户认领
-    if (!existing.authorId && input.authorId) {
-      existing.authorId = input.authorId;
-    }
-    const appCode = existing.appCode;
-    const docKind = resolveDocKind(input.kind ?? existing.kind);
-    let parentId = existing.parentId;
-    if (input.parentId !== undefined) {
-      parentId = await this.resolveParent(appCode, input.parentId);
-      if (parentId && (await this.wouldCreateCycle(id, parentId))) {
-        rpcFail(400, 'INVALID_PARENT');
-      }
-    }
-    const visibility = this.resolveVisibility(
-      parentId,
-      input.visibility ?? existing.visibility,
-    );
-    if (!bodyHasBlocks(input.body) && bodyHasBlocks(existing.body)) {
-      rpcFail(400, 'EMPTY_BODY');
-    }
-    const now = new Date();
-    let publishedAt = existing.publishedAt ? new Date(existing.publishedAt) : null;
-    if (visibility === 'public') {
-      if (!publishedAt) {
-        publishedAt = now;
-      }
-    } else {
-      publishedAt = null;
-    }
-    const baseProps = input.props ?? existing.props;
-    const rawTags =
-      input.tags !== undefined
-        ? tagsFromProps(propsWithTags({}, input.tags))
-        : tagsFromProps(baseProps);
-    const tagSlugs = parentId
-      ? rawTags
-      : await this.categories.resolveExistingSlugs(appCode, rawTags);
-    const props = parentId
-      ? input.tags !== undefined
-        ? propsWithTags(baseProps, input.tags)
-        : { ...baseProps }
-      : propsWithTags(baseProps, tagSlugs);
-    const fallbackType = existing.type || '';
-    const resolvedType = parentId
-      ? input.type || fallbackType
-      : tagSlugs[0] && (await this.categories.findBySlug(appCode, tagSlugs[0]))
-        ? tagSlugs[0]
-        : ((await this.categories.findBySlug(appCode, input.type))?.slug ?? fallbackType);
-    const categoryRow = await this.categories.findBySlug(appCode, resolvedType);
-    await this.posts.update(
-      { id },
-      {
-        slug: await this.uniqueSlug(appCode, input.slug || input.title || existing.slug, id),
-        title: input.title,
-        kind: docKind,
-        category: resolvedType,
-        categoryId: categoryRow?.id ?? null,
-        parentId,
-        treeSort:
-          typeof input.treeSort === 'number' ? input.treeSort : existing.treeSort,
-        summary: input.summary,
-        coverUrl: input.coverUrl,
-        props: props as never,
-        body: input.body as never,
-        authorId: existing.authorId ?? input.authorId ?? null,
-        ...(input.teamId !== undefined ? { teamId: input.teamId } : {}),
-        visibility,
-        publishedAt,
-        updatedAt: () => 'CURRENT_TIMESTAMP',
-      },
-    );
-    return this.findById(id);
+  update(id: string, input: WriteInput, writableTeamIds?: readonly string[]) {
+    return this.writes.update(id, input, writableTeamIds);
   }
 
-  async createLinkedChild(
+  createLinkedChild(
     parentId: string,
     authorId?: string,
     writableTeamIds?: readonly string[],
   ) {
-    return this.dataSource.transaction(async () => {
-      const parent = await this.findById(parentId);
-      if (!parent) {
-        rpcFail(400, 'INVALID_PARENT');
-      }
-      this.assertArticleOwner(parent, authorId, writableTeamIds);
-      const child = await this.create({
-        appCode: parent.appCode,
-        title: '无标题',
-        type: parent.type,
-        kind: parent.kind,
-        parentId,
-        summary: '',
-        coverUrl: '',
-        body: starterArticleDocument(),
-        visibility: 'public',
-        authorId: authorId ?? parent.authorId ?? null,
-        teamId: parent.teamId,
-      });
-      const nextParent = await this.appendPageLink(parentId, child);
-      if (!nextParent) {
-        rpcFail(400, 'INVALID_PARENT');
-      }
-      return { post: child, parent: nextParent };
-    });
+    return this.writes.createLinkedChild(parentId, authorId, writableTeamIds);
   }
 
-  async reparent(
+  reparent(
     childId: string,
     newParentId: string | null,
     actorId?: string,
     writableTeamIds?: readonly string[],
   ) {
-    return this.dataSource.transaction(async () => {
-      const child = await this.findById(childId);
-      if (!child) {
-        rpcFail(404, 'NOT_FOUND');
-      }
-      this.assertArticleOwner(child, actorId, writableTeamIds);
-      if (newParentId) {
-        const parent = await this.findById(newParentId);
-        if (parent) {
-          this.assertArticleOwner(parent, actorId, writableTeamIds);
-        }
-      }
-      const resolvedParentId = await this.resolveParent(child.appCode, newParentId);
-      if (resolvedParentId && (await this.wouldCreateCycle(childId, resolvedParentId))) {
-        rpcFail(400, 'INVALID_PARENT');
-      }
-      if ((child.parentId ?? null) === resolvedParentId) {
-        return {
-          child,
-          oldParent: child.parentId ? await this.findById(child.parentId) : null,
-          newParent: resolvedParentId ? await this.findById(resolvedParentId) : null,
-        };
-      }
-      const oldParentId = child.parentId;
-      if (oldParentId) {
-        await this.stripPageLink(oldParentId, childId);
-      }
-      const now = new Date();
-      const visibility: DocVisibility = resolvedParentId ? 'public' : child.visibility;
-      let publishedAt = child.publishedAt ? new Date(child.publishedAt) : null;
-      if (visibility === 'public') {
-        if (!publishedAt) {
-          publishedAt = now;
-        }
-      } else {
-        publishedAt = null;
-      }
-      await this.posts.update(
-        { id: childId },
-        {
-          parentId: resolvedParentId,
-          treeSort: await this.nextTreeSort(child.appCode, resolvedParentId, 'article'),
-          visibility,
-          publishedAt,
-          updatedAt: () => 'CURRENT_TIMESTAMP',
-        },
-      );
-      const updatedChild = await this.findById(childId);
-      if (!updatedChild) {
-        rpcFail(404, 'NOT_FOUND');
-      }
-      let newParent = null;
-      if (resolvedParentId) {
-        newParent = await this.appendPageLink(resolvedParentId, updatedChild);
-      }
-      return {
-        child: updatedChild,
-        oldParent: oldParentId ? await this.findById(oldParentId) : null,
-        newParent,
-      };
-    });
+    return this.writes.reparent(childId, newParentId, actorId, writableTeamIds);
   }
 
-  async remove(
-    id: string,
-    actorId?: string,
-    writableTeamIds?: readonly string[],
-  ): Promise<boolean> {
-    return this.dataSource.transaction(async () => {
-      const existing = await this.findById(id);
-      if (!existing) {
-        return false;
-      }
-      this.assertArticleOwner(existing, actorId, writableTeamIds);
-      const ids = await this.collectSubtree(id);
-      if (existing.parentId) {
-        await this.stripPageLink(existing.parentId, id);
-      }
-      for (const itemId of [...ids].reverse()) {
-        await this.posts.delete({ id: itemId });
-      }
-      return true;
-    });
+  remove(id: string, actorId?: string, writableTeamIds?: readonly string[]) {
+    return this.writes.remove(id, actorId, writableTeamIds);
   }
-
-  private resolveVisibility(parentId: string | null, input?: DocVisibility): DocVisibility {
-    if (parentId) {
-      return 'public';
-    }
-    return input ?? 'private';
-  }
-
-  private async collectSubtree(rootId: string): Promise<string[]> {
-    const kids = await this.posts.find({ where: { parentId: rootId } });
-    const nested = await Promise.all(kids.map((kid) => this.collectSubtree(kid.id)));
-    return [rootId, ...nested.flat()];
-  }
-
-  private async appendPageLink(
-    parentId: string,
-    child: Pick<DocPost, 'id' | 'slug' | 'title'>,
-  ) {
-    const parent = await this.findById(parentId);
-    if (!parent) {
-      return null;
-    }
-    const body = appendPageLinkBlock(parent.body, child);
-    if (!body) {
-      return parent;
-    }
-    await this.posts.update(
-      { id: parentId },
-      {
-        body: body as never,
-        updatedAt: () => 'CURRENT_TIMESTAMP',
-      },
-    );
-    return this.findById(parentId);
-  }
-
-  private async stripPageLink(parentId: string, childId: string) {
-    const parent = await this.findById(parentId);
-    if (!parent) {
-      return;
-    }
-    const body = stripPageLinkBlock(parent.body, childId);
-    if (!body) {
-      return;
-    }
-    await this.posts.update(
-      { id: parentId },
-      {
-        body: body as never,
-        updatedAt: () => 'CURRENT_TIMESTAMP',
-      },
-    );
-  }
-
-  private async resolveParent(appCode: string, parentId: string | null | undefined) {
-    if (!parentId) {
-      return null;
-    }
-    const parent = await this.findById(parentId);
-    if (!parent || parent.appCode !== appCode) {
-      rpcFail(400, 'INVALID_PARENT');
-    }
-    return parent.id;
-  }
-
-  private async wouldCreateCycle(pageId: string, newParentId: string) {
-    if (pageId === newParentId) {
-      return true;
-    }
-    let current: string | null = newParentId;
-    const seen = new Set<string>();
-    while (current) {
-      if (current === pageId || seen.has(current)) {
-        return true;
-      }
-      seen.add(current);
-      const row = await this.posts.findOne({ where: { id: current } });
-      current = row?.parentId ?? null;
-    }
-    return false;
-  }
-
-  private async uniqueSlug(appCode: string, base: string, excludeId?: string): Promise<string> {
-    const slugify = (input: string) => {
-      const value = input
-        .trim()
-        .toLowerCase()
-        .replace(/[^\p{Letter}\p{Number}]+/gu, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 60);
-      return value || randomUUID().slice(0, 8);
-    };
-    let slug = slugify(base);
-    let i = 2;
-    for (;;) {
-      const row = await this.posts.findOne({ where: { appCode, slug } });
-      if (!row || row.id === excludeId) {
-        return slug;
-      }
-      slug = `${slugify(base)}-${i}`;
-      i += 1;
-    }
-  }
-
-  private async nextTreeSort(appCode: string, parentId: string | null, docKind?: DocKind) {
-    const qb = this.posts
-      .createQueryBuilder('post')
-      .select('COALESCE(MAX(post.treeSort), -1)', 'n')
-      .andWhere('post.appCode = :appCode', { appCode });
-    if (parentId) {
-      qb.andWhere('post.parentId = :parentId', { parentId });
-    } else {
-      qb.andWhere('post.kind = :docKind AND post.parentId IS NULL', {
-        docKind: docKind ?? 'article',
-      });
-    }
-    const raw = await qb.getRawOne<{ n: string }>();
-    return Number(raw?.n ?? -1) + 1;
-  }
-
-  private async ancestorChain(postId: string) {
-    return this.posts.query(ANCESTOR_CHAIN_SQL, [postId]);
-  }
-
-  private async hasPrivateAncestor(
-    postId: string,
-    viewerId?: string,
-    readableTeamIds?: readonly string[],
-  ) {
-    const chain = await this.ancestorChain(postId);
-    return privateAncestorBlocks(chain, viewerId, readableTeamIds);
-  }
-}
-
-function isUuid(value?: string): value is string {
-  return Boolean(
-    value &&
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-        value,
-      ),
-  );
 }

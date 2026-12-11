@@ -116,15 +116,20 @@ describe('applyRagPolicy', () => {
     score,
   });
 
-  it('keeps chunks at or above the hit score', () => {
-    const policy = applyRagPolicy([hit('弱标题', RAG_HIT_SCORE - 0.01), hit('正文', RAG_HIT_SCORE)]);
+  it('keeps a near miss under the top score and drops a far one', () => {
+    const policy = applyRagPolicy([
+      hit('弱标题', RAG_HIT_SCORE * 0.5),
+      hit('紧随', RAG_HIT_SCORE - 0.02),
+      hit('正文', RAG_HIT_SCORE + 0.06),
+    ]);
     expect(policy.mode).toBe('grounded');
-    expect(policy.sources.map((item) => item.title)).toEqual(['正文']);
+    expect(policy.sources.map((item) => item.title)).toEqual(['正文', '紧随']);
     expect(policy.context).toContain('### [1] 正文');
     expect(policy.context).toContain('类型：页面正文');
     expect(policy.context).toContain('引用格式：（《正文》，页面正文）');
     expect(policy.context).toContain('定位：页面「正文」');
     expect(policy.context).toContain('正文的正文');
+    expect(policy.context).toContain('紧随的正文');
     expect(policy.context).not.toContain('弱标题');
     expect(policy.context).not.toContain('editorjs');
     expect(policy.promptCode).toBe(PROMPT_CODES.chatRagGrounded);

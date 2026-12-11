@@ -92,14 +92,24 @@ export function ragConfigured(): boolean {
 }
 
 /**
- * 命中分阈值：余弦相似度低于这条线的片段不当成知识库正文。
- * 默认 0.5 —— 与引入本配置之前的硬编码值一致，不改变现有行为。
- * 生产用的是通义 text-embedding-v4，中文短文本相似度分布与 OpenAI 不同，
- * 换模型或换语料后应当用评测集重新标定这个值。
+ * 最高分达到这条线，才把这次检索当成「有依据」。
+ * 只看第一条，不拿它逐条丢掉后面的片段。默认 0.5。
  */
 export function ragHitScore(): number {
   const n = Number(process.env.RAG_HIT_SCORE ?? 0.5);
   return Number.isFinite(n) ? n : 0.5;
+}
+
+/**
+ * 有依据时，保留不低于最高分这个比例的片段。
+ * 默认 0.8。绝对阈值逐条过滤会把正确答案砍掉。
+ */
+export function ragHitRelative(): number {
+  const n = Number(process.env.RAG_HIT_RELATIVE ?? 0.8);
+  if (!Number.isFinite(n) || n <= 0 || n > 1) {
+    return 0.8;
+  }
+  return n;
 }
 
 /**
@@ -135,11 +145,12 @@ export function ragMaxChunksPerDoc(): number {
 }
 
 /**
- * 是否启用结构化切分（读 Editor.js 块结构、保留标题路径、URL 不进向量）。
- * 默认关闭 —— 关着时索引行为与改造前完全一致，便于灰度对比。
+ * 是否按 Editor.js 块结构切分（保留标题路径，URL 不进向量）。
+ * 默认开启。设为 0 回到按行拍平的旧切分。
+ * 已入库的旧向量要重建索引后才会换成新切分。
  */
 export function ragStructuredIndex(): boolean {
-  return process.env.RAG_STRUCTURED_INDEX === '1';
+  return process.env.RAG_STRUCTURED_INDEX !== '0';
 }
 
 /**
