@@ -5,8 +5,11 @@ import { Repository } from 'typeorm';
 import { rpcFail } from '@app/common';
 import { CategoryEntity, DocumentEntity } from '../../entities';
 import {
+  findDocumentsUsingTag,
+  nextCategorySort,
   normalizeTags,
   propsWithTags,
+  renameDocumentTag,
   tagsFromProps,
   validateTagName,
   validateTagSlug,
@@ -77,11 +80,15 @@ export class CategoriesService {
     );
   }
 
-  async resolveExistingSlugs(appCode: string, labels: string[]): Promise<string[]> {
+  async resolveExistingSlugs(
+    appCode: string,
+    labels: string[],
+  ): Promise<string[]> {
     const out: string[] = [];
     for (const label of normalizeTags(labels)) {
       const existing =
-        (await this.findBySlug(appCode, label)) ?? (await this.findByName(appCode, label));
+        (await this.findBySlug(appCode, label)) ??
+        (await this.findByName(appCode, label));
       if (existing) {
         out.push(existing.slug);
       }
@@ -111,15 +118,13 @@ export class CategoriesService {
     if (await this.findByName(input.appCode, nameCheck.value)) {
       rpcFail(409, 'TAG_NAME_EXISTS');
     }
-    const slug = await this.uniqueSlug(input.appCode, slugCheck.value || nameCheck.value);
+    const slug = await this.uniqueSlug(
+      input.appCode,
+      slugCheck.value || nameCheck.value,
+    );
     let sort = input.sort;
     if (typeof sort !== 'number') {
-      const raw = await this.categories
-        .createQueryBuilder('c')
-        .select('COALESCE(MAX(c.sort), -1)', 'n')
-        .where('c.appCode = :appCode', { appCode: input.appCode })
-        .getRawOne<{ n: string }>();
-      sort = Number(raw?.n ?? -1) + 1;
+      sort = await nextCategorySort(this.categories, input.appCode);
     }
     const saved = await this.categories.save(
       this.categories.create({
@@ -168,7 +173,11 @@ export class CategoriesService {
       rpcFail(409, 'TAG_NAME_EXISTS');
     }
     const oldSlug = existing.slug;
-    const slug = await this.uniqueSlug(appCode, slugCheck.value || nameCheck.value, id);
+    const slug = await this.uniqueSlug(
+      appCode,
+      slugCheck.value || nameCheck.value,
+      id,
+    );
     existing.slug = slug;
     existing.name = nameCheck.value;
     existing.hint = input.hint?.trim() ?? '';
@@ -206,7 +215,11 @@ export class CategoriesService {
     return true;
   }
 
-  private async uniqueSlug(appCode: string, base: string, excludeId?: string): Promise<string> {
+  private async uniqueSlug(
+    appCode: string,
+    base: string,
+    excludeId?: string,
+  ): Promise<string> {
     const slugify = (input: string) => {
       const value = input
         .trim()
@@ -230,51 +243,17 @@ export class CategoriesService {
 
   private async renameSlugOnPosts(appCode: string, from: string, to: string) {
     const next = await this.findBySlug(appCode, to);
-    await this.posts
-      .createQueryBuilder()
-      .update()
-      .set({ category: to, categoryId: next?.id ?? null, updatedAt: () => 'CURRENT_TIMESTAMP' })
-      .where('app_code = :appCode AND category = :from', { appCode, from })
-      .execute();
-    await this.posts.query(
-      `UPDATE doc_documents
-       SET props = jsonb_set(
-             COALESCE(props, '{}'::jsonb),
-             '{tags}',
-             (
-               SELECT COALESCE(jsonb_agg(replaced ORDER BY ord), '[]'::jsonb)
-               FROM (
-                 SELECT
-                   CASE WHEN elem #>> '{}' = $3 THEN to_jsonb($4::text) ELSE elem END AS replaced,
-                   ord
-                 FROM jsonb_array_elements(COALESCE(props->'tags', '[]'::jsonb))
-                   WITH ORDINALITY AS tagged(elem, ord)
-               ) tags
-             ),
-             true
-           ),
-           updated_at = now()
-       WHERE app_code = $1
-         AND jsonb_exists(COALESCE(props->'tags', '[]'::jsonb), $2)`,
-      [appCode, from, from, to],
-    );
+    await renameDocumentTag(this.posts, appCode, from, to, next?.id ?? null);
   }
 
   private async detachFromPosts(appCode: string, slug: string) {
     const cats = await this.list(appCode);
     const bySlug = new Map(cats.map((item) => [item.slug, item]));
     const fallback =
-      cats.find((item) => item.slug !== slug && item.kind === 'article')?.slug ??
-      'uncategorized';
+      cats.find((item) => item.slug !== slug && item.kind === 'article')
+        ?.slug ?? 'uncategorized';
     const fallbackRow = bySlug.get(fallback) ?? null;
-    const rows = await this.posts
-      .createQueryBuilder('post')
-      .where('post.appCode = :appCode AND post.kind = :kind', { appCode, kind: 'article' })
-      .andWhere(
-        `(post.category = :slug OR jsonb_exists(COALESCE(post.props->'tags', '[]'::jsonb), :slug))`,
-        { slug },
-      )
-      .getMany();
+    const rows = await findDocumentsUsingTag(this.posts, appCode, slug);
     if (!rows.length) {
       return;
     }
@@ -283,10 +262,10 @@ export class CategoriesService {
       const nextTags = tags.filter((tag) => tag !== slug);
       const nextSlug =
         row.category === slug
-          ? nextTags[0] ?? fallback
+          ? (nextTags[0] ?? fallback)
           : bySlug.has(row.category)
             ? row.category
-            : nextTags[0] ?? fallback;
+            : (nextTags[0] ?? fallback);
       const nextCat = bySlug.get(nextSlug) ?? fallbackRow;
       row.category = nextSlug;
       row.categoryId = nextCat?.id ?? null;
@@ -294,14 +273,13 @@ export class CategoriesService {
     }
     await this.posts.save(rows);
   }
-
 }
 
 function isUuid(value?: string): value is string {
   return Boolean(
     value &&
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-        value,
-      ),
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      value,
+    ),
   );
 }

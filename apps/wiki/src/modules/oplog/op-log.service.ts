@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { WIKI_BIZ_CODE, asRecord, optionalString, toPage } from '@app/common';
 import { Repository } from 'typeorm';
 import { WikiOpEventEntity } from '../../entities';
+import { listOpEvents } from './op-log-query';
 
 export type WikiOpWrite = {
   action: string;
@@ -63,29 +64,15 @@ export class OpLogService {
   async list(payload: Record<string, unknown>) {
     const page = toPage(payload.page, payload.pageSize);
     const bizCode = optionalString(payload._bizCode) ?? WIKI_BIZ_CODE;
-    const qb = this.events
-      .createQueryBuilder('e')
-      .where('e.biz_code = :bizCode', { bizCode })
-      .orderBy('e.created_at', 'DESC')
-      .skip(page.skip)
-      .take(page.pageSize);
-    const resourceType = optionalString(payload.resourceType);
-    const resourceId = optionalString(payload.resourceId);
-    const actorId = optionalString(payload.actorId);
-    const action = optionalString(payload.action);
-    if (resourceType) {
-      qb.andWhere('e.resource_type = :resourceType', { resourceType });
-    }
-    if (resourceId) {
-      qb.andWhere('e.resource_id = :resourceId', { resourceId });
-    }
-    if (actorId) {
-      qb.andWhere('e.actor_id = :actorId', { actorId });
-    }
-    if (action) {
-      qb.andWhere('e.action = :action', { action });
-    }
-    const [rows, total] = await qb.getManyAndCount();
+    const [rows, total] = await listOpEvents(this.events, {
+      bizCode,
+      resourceType: optionalString(payload.resourceType),
+      resourceId: optionalString(payload.resourceId),
+      actorId: optionalString(payload.actorId),
+      action: optionalString(payload.action),
+      skip: page.skip,
+      take: page.pageSize,
+    });
     return {
       items: rows.map((row) => ({
         id: row.id,

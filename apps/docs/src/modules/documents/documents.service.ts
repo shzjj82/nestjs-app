@@ -5,6 +5,8 @@ import { CategoriesService } from '../categories/categories.service';
 import { rpcFail } from '@app/common';
 import { resolveDocKind, type DocKind } from '@app/common';
 import {
+  loadDocumentList,
+  loadDocumentsByIds,
   normalizeEditorDocument,
   tagsFromProps,
   type Category,
@@ -20,28 +22,6 @@ import {
   applyWorkspaceAuthor,
   type VisibilityFilter,
 } from './document-visibility';
-
-const LIST_COLUMNS = [
-  'post.id',
-  'post.appCode',
-  'post.slug',
-  'post.title',
-  'post.kind',
-  'post.category',
-  'post.categoryId',
-  'post.parentId',
-  'post.treeSort',
-  'post.summary',
-  'post.coverUrl',
-  'post.props',
-  'post.bodyFormat',
-  'post.authorId',
-  'post.teamId',
-  'post.visibility',
-  'post.publishedAt',
-  'post.createdAt',
-  'post.updatedAt',
-];
 
 @Injectable()
 export class DocumentsService {
@@ -143,80 +123,22 @@ export class DocumentsService {
     /** workspace：本人文章 + 无作者旧文（可认领） */
     authorScopedWorkspace?: boolean;
   }): Promise<{ posts: DocPostListItem[]; total: number }> {
-    const qb = this.posts.createQueryBuilder('post');
-    qb.andWhere('post.appCode = :appCode', { appCode: opts.appCode });
-    if (opts.authorScopedWorkspace && opts.authorId) {
-      // authorId 为空的是接账户归属前写的旧文，工作区暂时可见，编辑时会认领
-      applyWorkspaceAuthor(qb, opts.authorId, opts.readableTeamIds);
-    } else if (opts.authorId) {
-      qb.andWhere('post.authorId = :authorId', { authorId: opts.authorId });
-    }
-    applyDocumentVisibility(
-      qb,
-      opts.visibilityFilter,
-      opts.viewerId,
-      opts.readableTeamIds,
-    );
-    if (opts.docKind) {
-      qb.andWhere('post.kind = :docKind', { docKind: opts.docKind });
-    }
-    if (opts.parentId !== undefined) {
-      if (opts.parentId === null) {
-        qb.andWhere('post.parentId IS NULL');
-      } else {
-        qb.andWhere('post.parentId = :parentId', { parentId: opts.parentId });
-      }
-    }
-    if (opts.type) {
-      if (!(await this.categories.findBySlug(opts.appCode, opts.type))) {
-        return { posts: [], total: 0 };
-      }
-      if (!opts.docKind) {
-        qb.andWhere("post.kind = 'article'");
-      }
-      qb.andWhere(
-        `(post.category = :typeSlug OR jsonb_exists(COALESCE(post.props, '{}'::jsonb) -> 'tags', :typeSlug))`,
-        { typeSlug: opts.type },
-      );
-    } else if (opts.kind && !opts.docKind) {
-      const slugs = await this.categories.listSlugs(opts.appCode, opts.kind);
-      if (!slugs.length) {
-        return { posts: [], total: 0 };
-      }
-      qb.andWhere('post.category IN (:...slugs)', { slugs });
-      if (opts.kind === 'article') {
-        qb.andWhere("post.kind = 'article'");
-      }
-    }
-    const filtered = qb.clone();
-    qb.select(LIST_COLUMNS).addSelect('COUNT(*) OVER()', 'full_count');
-    if (opts.treeOrder) {
-      qb.orderBy('post.treeSort', 'ASC').addOrderBy('post.createdAt', 'ASC');
-    } else {
-      qb.orderBy('post.publishedAt', 'DESC', 'NULLS LAST').addOrderBy(
-        'post.createdAt',
-        'DESC',
-      );
-    }
-    let offset = 0;
-    if (opts.pageSize && opts.pageSize > 0) {
-      const pageSize = Math.min(Math.floor(opts.pageSize), 100);
-      const page = Math.max(1, Math.floor(opts.page ?? 1));
-      offset = (page - 1) * pageSize;
-      qb.take(pageSize).skip(offset);
-    } else if (opts.limit && opts.limit > 0) {
-      qb.take(Math.min(opts.limit, 100));
-    }
-    const { entities, raw } = await qb.getRawAndEntities();
-    let total = entities.length
-      ? Number(raw[0]?.full_count ?? entities.length)
-      : 0;
-    if (!entities.length && offset > 0) {
-      total = await filtered.getCount();
-    }
+    const found = await loadDocumentList(this.posts, opts, {
+      restrictVisibility: (qb) =>
+        applyDocumentVisibility(
+          qb,
+          opts.visibilityFilter,
+          opts.viewerId,
+          opts.readableTeamIds,
+        ),
+      restrictWorkspaceAuthor: applyWorkspaceAuthor,
+      categoryExists: async (appCode, slug) =>
+        Boolean(await this.categories.findBySlug(appCode, slug)),
+      slugsForKind: (appCode, kind) => this.categories.listSlugs(appCode, kind),
+    });
     return {
-      posts: await this.mapList(opts.appCode, entities),
-      total,
+      posts: await this.mapList(opts.appCode, found.rows),
+      total: found.total,
     };
   }
 
@@ -324,11 +246,7 @@ export class DocumentsService {
     if (!ids.length) {
       return [];
     }
-    const rows = await this.posts
-      .createQueryBuilder('post')
-      .select(LIST_COLUMNS)
-      .where('post.id IN (:...ids)', { ids })
-      .getMany();
+    const rows = await loadDocumentsByIds(this.posts, ids);
     const appCode = rows[0]?.appCode;
     if (!appCode) {
       return [];

@@ -51,6 +51,7 @@ import { toOrderView } from './order-view';
 import {
   buildOrderPatch,
   persistOrderSideEffects,
+  updateOrderIfCurrent,
   writeOrderEvent,
   type WxTransferResult,
 } from './order-effects';
@@ -518,19 +519,8 @@ export class OrdersService {
         lens,
       );
 
-      const result = await manager
-        .createQueryBuilder()
-        .update(RecycleOrderEntity)
-        .set({
-          ...patch,
-          status: targetStatus,
-          version: locked.version + 1,
-          updatedAt: () => 'CURRENT_TIMESTAMP',
-        })
-        .where('id = :id', { id: locked.id })
-        .andWhere('version = :version', { version: locked.version })
-        .execute();
-      if (!result.affected) {
+      const savedVersion = await updateOrderIfCurrent(manager, locked, patch, targetStatus);
+      if (!savedVersion) {
         rpcFail(409, '订单已被其他人更新，请刷新后重试');
       }
 

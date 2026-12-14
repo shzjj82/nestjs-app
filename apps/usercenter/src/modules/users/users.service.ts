@@ -7,6 +7,7 @@ import { AccountEntity, UserEntity } from '../../entities';
 import { optionalString, requiredString, rpcFail, toPage } from '../../rpc';
 import { normalizePhone, pickSurvivor, tryNormalizePhone } from './account-merge';
 import { AccountsService } from './accounts.service';
+import { searchUsers } from './user-query';
 
 const PLACEHOLDER_NICKNAMES = new Set(['', '微信用户', '支付宝用户']);
 
@@ -28,35 +29,13 @@ export class UsersService {
       .map((s) => Number(s))
       .filter((n) => n === 0 || n === 1);
 
-    const qb = this.users
-      .createQueryBuilder('u')
-      .orderBy('u.createdAt', 'DESC');
-
-    if (statuses.length > 0) {
-      qb.andWhere('u.status IN (:...statuses)', { statuses });
-    }
-    if (keyword) {
-      qb.andWhere(
-        `(u.nickname ILIKE :kw OR u.phone ILIKE :kw OR u.email ILIKE :kw OR EXISTS (
-          SELECT 1 FROM uc_accounts a WHERE a.user_id = u.id AND a.identifier ILIKE :kw
-        ))`,
-        { kw: `%${keyword}%` },
-      );
-    }
-    if (roleCodes.length > 0) {
-      qb.andWhere(
-        `EXISTS (
-          SELECT 1 FROM uc_accounts a
-          JOIN uc_account_roles ar ON ar.account_id = a.id
-          JOIN uc_roles r ON r.id = ar.role_id
-          WHERE a.user_id = u.id AND r.code IN (:...roleCodes)
-        )`,
-        { roleCodes },
-      );
-    }
-
-    const total = await qb.clone().getCount();
-    const rows = await qb.skip(skip).take(pageSize).getMany();
+    const { rows, total } = await searchUsers(this.users, {
+      keyword,
+      roleCodes,
+      statuses,
+      skip,
+      take: pageSize,
+    });
     const items = await Promise.all(rows.map((row) => this.toPublic(row)));
     return { items, total, page, pageSize };
   }

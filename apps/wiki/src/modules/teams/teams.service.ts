@@ -16,6 +16,7 @@ import type Redis from 'ioredis';
 import { lastValueFrom } from 'rxjs';
 import { timeout } from 'rxjs/operators';
 import { Repository } from 'typeorm';
+import { queryMemberships } from './team-query';
 import { optionalString, requiredString, rpcFail } from '@app/common';
 import { DocumentEntity } from '../documents/entity/document.entity';
 import { TeamEntity } from './entity/team.entity';
@@ -246,16 +247,8 @@ export class TeamsService implements OnModuleInit {
     };
   }
 
-  private async membershipRows(scope: TeamScope) {
-    return this.members
-      .createQueryBuilder('member')
-      .innerJoinAndSelect('member.team', 'team')
-      .where('member.accountId = :accountId', { accountId: scope.accountId })
-      .andWhere('team.appCode = :appCode', { appCode: scope.appCode })
-      .andWhere('team.bizCode = :bizCode', { bizCode: scope.bizCode })
-      .andWhere('team.status = 1')
-      .orderBy('team.createdAt', 'DESC')
-      .getMany();
+  private membershipRows(scope: TeamScope) {
+    return queryMemberships(this.members, scope);
   }
 
   private async teamIdsOf(accountId: string, appCode: string, bizCode: string): Promise<string[]> {

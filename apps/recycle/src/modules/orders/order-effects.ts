@@ -1,4 +1,5 @@
 import { optionalString, requiredString, rpcFail } from '@app/common';
+import { EntityManager } from 'typeorm';
 import { Actor, AuditResult, OrderStatus } from '../../domain';
 import {
   RecycleAuditReportEntity,
@@ -187,4 +188,26 @@ export async function writeOrderEvent(
       payload,
     }),
   );
+}
+
+/** 按当前版本号更新。版本已被别人改过时返回 false。 */
+export async function updateOrderIfCurrent(
+  manager: EntityManager,
+  locked: RecycleOrderEntity,
+  patch: Partial<RecycleOrderEntity>,
+  status: OrderStatus,
+): Promise<boolean> {
+  const result = await manager
+    .createQueryBuilder()
+    .update(RecycleOrderEntity)
+    .set({
+      ...patch,
+      status,
+      version: locked.version + 1,
+      updatedAt: () => 'CURRENT_TIMESTAMP',
+    })
+    .where('id = :id', { id: locked.id })
+    .andWhere('version = :version', { version: locked.version })
+    .execute();
+  return (result.affected ?? 0) > 0;
 }

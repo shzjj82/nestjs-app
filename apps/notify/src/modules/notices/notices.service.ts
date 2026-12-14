@@ -13,6 +13,7 @@ import {
 } from '../../common/input';
 import { pushRealtime } from '../../common/push';
 import { NoticeEntity } from '../../entities';
+import { countUnreadNotices, listVisibleNotices, markVisibleNoticesRead } from './notice-query';
 
 @Injectable()
 export class NoticesService {
@@ -24,15 +25,13 @@ export class NoticesService {
   async list(payload: Record<string, unknown>) {
     const actor = requireActor(payload);
     const page = toPage(payload.page, payload.pageSize);
-    const qb = this.visible(bizCodeOf(payload), actor.userId);
-    if (unreadOnly(payload)) {
-      qb.andWhere('notice.readAt IS NULL');
-    }
-    const [rows, total] = await qb
-      .orderBy('notice.createdAt', 'DESC')
-      .skip(page.skip)
-      .take(page.pageSize)
-      .getManyAndCount();
+    const [rows, total] = await listVisibleNotices(this.notices, {
+      bizCode: bizCodeOf(payload),
+      userId: actor.userId,
+      unread: unreadOnly(payload),
+      skip: page.skip,
+      take: page.pageSize,
+    });
     return {
       items: rows.map(toView),
       total,
@@ -43,9 +42,7 @@ export class NoticesService {
 
   async unreadCount(payload: Record<string, unknown>) {
     const actor = requireActor(payload);
-    const count = await this.visible(bizCodeOf(payload), actor.userId)
-      .andWhere('notice.readAt IS NULL')
-      .getCount();
+    const count = await countUnreadNotices(this.notices, bizCodeOf(payload), actor.userId);
     return { count };
   }
 
@@ -68,21 +65,18 @@ export class NoticesService {
   async markAllRead(payload: Record<string, unknown>) {
     const actor = requireActor(payload);
     const bizCode = bizCodeOf(payload);
-    const result = await this.notices
-      .createQueryBuilder()
-      .update(NoticeEntity)
-      .set({ readAt: new Date() })
-      .where('bizCode = :bizCode', { bizCode })
-      .andWhere('userId = :userId', { userId: actor.userId })
-      .andWhere('readAt IS NULL')
-      .andWhere('(expiresAt IS NULL OR expiresAt > NOW())')
-      .execute();
+    const updated = await markVisibleNoticesRead(
+      this.notices,
+      bizCode,
+      actor.userId,
+      new Date(),
+    );
     await pushRealtime({
       kind: 'notice',
       action: 'read-all',
-      item: { bizCode, userId: actor.userId, updated: result.affected ?? 0 },
+      item: { bizCode, userId: actor.userId, updated },
     });
-    return { updated: result.affected ?? 0 };
+    return { updated };
   }
 
   async send(command: SendCommand): Promise<NotifyMessage> {
@@ -102,14 +96,6 @@ export class NoticesService {
     const view = toView(saved);
     await pushRealtime({ kind: 'notice', action: 'created', item: view });
     return view;
-  }
-
-  private visible(bizCode: string, userId: string) {
-    return this.notices
-      .createQueryBuilder('notice')
-      .where('notice.bizCode = :bizCode', { bizCode })
-      .andWhere('notice.userId = :userId', { userId })
-      .andWhere('(notice.expiresAt IS NULL OR notice.expiresAt > NOW())');
   }
 
   private async own(payload: Record<string, unknown>): Promise<NoticeEntity> {

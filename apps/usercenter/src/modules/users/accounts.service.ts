@@ -1,6 +1,5 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { PLATFORM_BIZ_CODE } from '@app/common';
 import type { UserAccountInfo } from '@app/common';
 import { hash } from 'bcrypt';
 import { In, IsNull, Repository } from 'typeorm';
@@ -12,6 +11,7 @@ import {
   type AccountType,
 } from '../../entities';
 import { requiredString, rpcFail } from '../../rpc';
+import { businessRolesByCodes, platformRolesByCodes } from './role-query';
 
 const PASSWORD_ROUNDS = 10;
 
@@ -139,16 +139,7 @@ export class AccountsService {
 
   /** 按 code 分配平台范围的角色（平台级 + 平台业务），业务角色请用 id 分配 */
   async assignRoleCodes(accountId: string, codes: string[]) {
-    const roles = codes.length
-      ? await this.roles
-          .createQueryBuilder('r')
-          .leftJoin('r.business', 'b')
-          .where('r.code IN (:...codes)', { codes })
-          .andWhere('(r.business_id IS NULL OR b.code = :platform)', {
-            platform: PLATFORM_BIZ_CODE,
-          })
-          .getMany()
-      : [];
+    const roles = await platformRolesByCodes(this.roles, codes);
     await this.replaceRoles(accountId, roles);
   }
 
@@ -225,12 +216,7 @@ export class AccountsService {
       return { added: [], missing: [] };
     }
     await this.findEntity(accountId);
-    let roles = await this.roles
-      .createQueryBuilder('r')
-      .innerJoin('r.business', 'b')
-      .where('b.code = :bizCode', { bizCode })
-      .andWhere('r.code IN (:...codes)', { codes: unique })
-      .getMany();
+    let roles = await businessRolesByCodes(this.roles, bizCode, unique);
     let found = new Set(roles.map((role) => role.code));
     let missing = unique.filter((code) => !found.has(code));
 

@@ -18,6 +18,8 @@ import { TodoEntity, TodoEventEntity } from '../../entities';
 import { shanghaiDate, shanghaiDayOf } from './shanghai-day';
 import { actorIdFromPayload, writeTodoOp } from './todo-op-log';
 import { asPageIds } from './todo-page-ids';
+import { deleteWikiTodosByPages } from './delete-by-pages';
+import { countOpenTodos, listMineTodos, listTodoEvents, listTodosOnPage } from './todo-query';
 import {
   applyStatusTransition,
   normalizeTodoStatus,
@@ -48,22 +50,13 @@ export class TodosService {
   async list(payload: Record<string, unknown>) {
     const actor = requireActor(payload);
     const page = toPage(payload.page, payload.pageSize);
-    const statuses = parseStatusFilter(payload.status);
-    const qb = this.todos
-      .createQueryBuilder('todo')
-      .where('todo.biz_code = :bizCode', { bizCode: bizCodeOf(payload) })
-      .andWhere('todo.user_id = :userId', { userId: actor.userId })
-      // 列表壳 kind=list 不是任务；铃铛/待办栏只看 task（或缺省旧数据）
-      .andWhere(`(todo.data->>'kind' IS NULL OR todo.data->>'kind' <> 'list')`)
-      .orderBy('todo.created_at', 'DESC')
-      .skip(page.skip)
-      .take(page.pageSize);
-    if (statuses?.length) {
-      qb.andWhere('todo.status IN (:...statuses)', {
-        statuses: expandStatusQuery(statuses),
-      });
-    }
-    const [rows, total] = await qb.getManyAndCount();
+    const [rows, total] = await listMineTodos(this.todos, {
+      bizCode: bizCodeOf(payload),
+      userId: actor.userId,
+      statuses: parseStatusFilter(payload.status),
+      skip: page.skip,
+      take: page.pageSize,
+    });
     return {
       items: rows.map(toView),
       total,
@@ -74,15 +67,10 @@ export class TodosService {
 
   async openCount(payload: Record<string, unknown>) {
     const actor = requireActor(payload);
-    const count = await this.todos
-      .createQueryBuilder('todo')
-      .where('todo.biz_code = :bizCode', { bizCode: bizCodeOf(payload) })
-      .andWhere('todo.user_id = :userId', { userId: actor.userId })
-      .andWhere('todo.status IN (:...statuses)', {
-        statuses: ['pending', 'in_progress', 'open'],
-      })
-      .andWhere(`(todo.data->>'kind' IS NULL OR todo.data->>'kind' <> 'list')`)
-      .getCount();
+    const count = await countOpenTodos(this.todos, {
+      bizCode: bizCodeOf(payload),
+      userId: actor.userId,
+    });
     return { count };
   }
 
@@ -93,18 +81,13 @@ export class TodosService {
   async listEvents(payload: Record<string, unknown>) {
     const row = await this.own(payload);
     const page = toPage(payload.page, payload.pageSize);
-    const qb = this.events
-      .createQueryBuilder('e')
-      .where('e.todo_id = :todoId', { todoId: row.id })
-      .andWhere('e.biz_code = :bizCode', { bizCode: row.bizCode })
-      .orderBy('e.created_at', 'DESC')
-      .skip(page.skip)
-      .take(page.pageSize);
-    const action = optionalString(payload.action);
-    if (action) {
-      qb.andWhere('e.action = :action', { action });
-    }
-    const [rows, total] = await qb.getManyAndCount();
+    const [rows, total] = await listTodoEvents(this.events, {
+      todoId: row.id,
+      bizCode: row.bizCode,
+      action: optionalString(payload.action),
+      skip: page.skip,
+      take: page.pageSize,
+    });
     return {
       items: rows.map((event) => ({
         id: event.id,
@@ -127,7 +110,12 @@ export class TodosService {
 
   async createMine(payload: Record<string, unknown>) {
     const actor = requireActor(payload);
-    const { source: _source, userId: _userId, bizCode: _bizCode, ...rest } = payload;
+    const {
+      source: _source,
+      userId: _userId,
+      bizCode: _bizCode,
+      ...rest
+    } = payload;
     const command = parseSend(
       { ...rest, bizCode: bizCodeOf(payload), userId: actor.userId },
       'user',
@@ -305,7 +293,11 @@ export class TodosService {
     await pushRealtime({
       kind: 'todo',
       action: 'deleted',
-      item: { id: snapshot.id, bizCode: snapshot.bizCode, userId: snapshot.userId },
+      item: {
+        id: snapshot.id,
+        bizCode: snapshot.bizCode,
+        userId: snapshot.userId,
+      },
     });
     return { deleted: true, id: snapshot.id };
   }
@@ -364,7 +356,8 @@ export class TodosService {
     const id = requireUuid(payload.id, 'id');
     const now = parseNow(payload.now);
     const today =
-      typeof payload.today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(payload.today)
+      typeof payload.today === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(payload.today)
         ? payload.today
         : shanghaiDate(now);
     const claimed = await this.todos.query(
@@ -386,7 +379,8 @@ export class TodosService {
     }
     const id = requireUuid(payload.id, 'id');
     const today =
-      typeof payload.today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(payload.today)
+      typeof payload.today === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(payload.today)
         ? payload.today
         : shanghaiDate(parseNow(payload.now));
     await this.todos.query(
@@ -399,18 +393,10 @@ export class TodosService {
   /** 内部：一篇页面上的任务，不含列表壳，不按用户过滤。 */
   async listByPage(payload: Record<string, unknown>) {
     const pageId = requireUuid(payload.pageId, 'pageId');
-    const rows = await this.todos
-      .createQueryBuilder('todo')
-      .where('todo.biz_code = :bizCode', { bizCode: bizCodeOf(payload) })
-      .andWhere(`todo.source = 'wiki'`)
-      .andWhere(`(todo.data->>'kind' IS NULL OR todo.data->>'kind' <> 'list')`)
-      .andWhere(
-        `(todo.data->>'pageId' = :pageId OR COALESCE(todo.data->'page'->>'id', '') = :pageId)`,
-        { pageId },
-      )
-      .orderBy('todo.created_at', 'ASC')
-      .take(100)
-      .getMany();
+    const rows = await listTodosOnPage(this.todos, {
+      bizCode: bizCodeOf(payload),
+      pageId,
+    });
     return { items: rows.map(toView) };
   }
 
@@ -421,19 +407,7 @@ export class TodosService {
     if (!pageIds.length) {
       rpcFail(400, 'pageIds 必填');
     }
-    const rows = (await this.todos.query(
-      `
-        DELETE FROM nt_todos
-        WHERE biz_code = $1
-          AND source = 'wiki'
-          AND (
-            data->>'pageId' = ANY($2::text[])
-            OR COALESCE(data->'page'->>'id', '') = ANY($2::text[])
-          )
-        RETURNING id, biz_code AS "bizCode", user_id AS "userId"
-      `,
-      [bizCode, pageIds],
-    )) as Array<{ id: string; bizCode: string; userId: string }>;
+    const rows = await deleteWikiTodosByPages(this.todos, bizCode, pageIds);
     const actorId = actorIdFromPayload(payload);
     for (const row of rows) {
       void writeTodoOp(this.events, {
@@ -489,14 +463,6 @@ export class TodosService {
   }
 }
 
-function expandStatusQuery(statuses: CanonicalTodoStatus[]): string[] {
-  const set = new Set<string>(statuses);
-  if (set.has('pending')) {
-    set.add('open');
-  }
-  return [...set];
-}
-
 function parseNow(raw: unknown): Date {
   if (typeof raw === 'string' || typeof raw === 'number') {
     const parsed = new Date(raw);
@@ -526,7 +492,9 @@ function toView(row: TodoEntity): NotifyTodo {
     startedAt: row.startedAt ? row.startedAt.toISOString() : null,
     finishedAt: row.finishedAt ? row.finishedAt.toISOString() : null,
     cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
-    startedNoticeAt: row.startedNoticeAt ? row.startedNoticeAt.toISOString() : null,
+    startedNoticeAt: row.startedNoticeAt
+      ? row.startedNoticeAt.toISOString()
+      : null,
     lastProgressNoticeOn: row.lastProgressNoticeOn,
     lastOverdueNoticeOn: row.lastOverdueNoticeOn,
     createdAt: row.createdAt.toISOString(),

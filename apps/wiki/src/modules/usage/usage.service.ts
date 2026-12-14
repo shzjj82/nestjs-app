@@ -9,6 +9,7 @@ import { WikiTokenUsageEntity } from './entity/wiki-token-usage.entity';
 import { repairMultipartFilename } from './filename';
 import { usageFileQuery, usagePageWindow } from './usage-page';
 import { parseUsagePeriod, usageWindow, type UsagePeriod } from './usage-period';
+import { sumStorage, sumTokenUsage } from './usage-query';
 
 const FILE_LIMIT = 500;
 const SOURCES = new Set(['chat', 'ocr', 'vision']);
@@ -38,20 +39,8 @@ export class UsageService implements OnModuleInit {
     const window = usageWindow(period, new Date());
     const fileQuery = usageFileQuery(payload);
     const [tokenRow, storageRow] = await Promise.all([
-      this.tokens
-        .createQueryBuilder('t')
-        .select('COALESCE(SUM(t.prompt_tokens), 0)', 'prompt')
-        .addSelect('COALESCE(SUM(t.completion_tokens), 0)', 'completion')
-        .addSelect('COALESCE(SUM(t.total_tokens), 0)', 'total')
-        .where('t.account_id = :accountId', { accountId })
-        .andWhere('t.created_at >= :from AND t.created_at < :to', window)
-        .getRawOne<{ prompt: string; completion: string; total: string }>(),
-      this.files
-        .createQueryBuilder('f')
-        .select('COALESCE(SUM(f.size), 0)', 'bytes')
-        .addSelect('COUNT(*)', 'count')
-        .where('f.account_id = :accountId', { accountId })
-        .getRawOne<{ bytes: string; count: string }>(),
+      sumTokenUsage(this.tokens, accountId, window),
+      sumStorage(this.files, accountId),
     ]);
     const count = asInt(storageRow?.count);
     const pageWindow = fileQuery.mode === 'page' ? usagePageWindow(count, fileQuery.page, fileQuery.pageSize) : null;
