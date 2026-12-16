@@ -227,4 +227,18 @@ describe('parseChatInput', () => {
     });
     expect(input.attachments).toEqual([{ kind: 'image', name: 'a.png', url: 'https://cdn.example/a.png' }]);
   });
+
+  it('keeps uploaded file urls on text attachments', () => {
+    const input = parseChatInput({
+      messages: [{ role: 'user', content: '看表' }],
+      attachments: [
+        { kind: 'text', name: '月报.xlsx', text: '表格', url: 'https://cdn.example/a.xlsx' },
+        { kind: 'text', name: 'bad.xlsx', text: '表格', url: 'blob:local' },
+      ],
+    });
+    expect(input.attachments).toEqual([
+      { kind: 'text', name: '月报.xlsx', text: '表格', url: 'https://cdn.example/a.xlsx' },
+      { kind: 'text', name: 'bad.xlsx', text: '表格' },
+    ]);
+  });
 });

@@ -55,8 +55,14 @@ function parseAttachments(raw: unknown): AgentChatAttachment[] {
     if (rec.kind === 'text') {
       const name = String(rec.name ?? '').trim();
       const text = String(rec.text ?? '');
+      const url = String(rec.url ?? '').trim();
       if (name && text) {
-        items.push({ kind: 'text', name, text });
+        items.push({
+          kind: 'text',
+          name,
+          text,
+          ...(/^https?:\/\//i.test(url) && url.length <= 2000 ? { url } : {}),
+        });
       }
     }
   }

@@ -407,7 +407,7 @@ export type AgentChatRole = 'user' | 'assistant';
 
 export type AgentChatAttachment =
   | { kind: 'image'; name: string; url: string }
-  | { kind: 'text'; name: string; text: string };
+  | { kind: 'text'; name: string; text: string; url?: string };
 
 export interface AgentChatInput {
   messages: Array<{ role: AgentChatRole; content: string }>;
