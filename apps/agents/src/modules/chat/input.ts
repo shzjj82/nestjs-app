@@ -43,9 +43,13 @@ function parseAttachments(raw: unknown): AgentChatAttachment[] {
     if (rec.kind === 'image') {
       const name = String(rec.name ?? '').trim();
       const url = String(rec.url ?? '').trim();
-      if (name && url) {
-        items.push({ kind: 'image', name, url });
+      if (!name || !url) {
+        continue;
       }
+      if (!/^https?:\/\//i.test(url) || url.length > 2000) {
+        rpcFail(400, '图片附件须先上传为文件地址');
+      }
+      items.push({ kind: 'image', name, url });
       continue;
     }
     if (rec.kind === 'text') {

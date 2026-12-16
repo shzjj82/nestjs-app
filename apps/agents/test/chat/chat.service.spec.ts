@@ -68,7 +68,16 @@ function makeChat(conversations = makeConversations()) {
   const tools = {
     choose: jest.fn(async (query: string) => [{ name: LOOKUP_MATERIAL, query }] as ChosenTool[]),
   } as ChatToolChooser & { choose: jest.Mock };
-  return { chat: new ChatService(rag, conversations, prompts, tools), conversations, rag, tools };
+  const ocr = {
+    textsForChat: jest.fn(async (images: unknown[]) => images.map(() => '')),
+  };
+  return {
+    chat: new ChatService(rag, conversations, prompts, tools, ocr as never),
+    conversations,
+    rag,
+    tools,
+    ocr,
+  };
 }
 
 function sentSystem(fetchMock: jest.Mock): string {
@@ -179,6 +188,52 @@ describe('ChatService', () => {
     expect(result.reply).toBe('text ok');
     expect(result.conversationId).toBe('conv-1');
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects image attachments that are still base64', async () => {
+    process.env.AI_API_KEY = 'test-key';
+    await expect(
+      makeChat().chat.complete(
+        sessionPayload({
+          messages: [{ role: 'user', content: '这是什么' }],
+          attachments: [{ kind: 'image', name: 'a.png', url: 'data:image/png;base64,iVBORw0KGgo=' }],
+        }),
+      ),
+    ).rejects.toThrow(RpcException);
+  });
+
+  it('reads an uploaded image url and keeps ocr text in the prompt', async () => {
+    process.env.AI_API_KEY = 'test-key';
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: '图里是发票' } }] }),
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+    const { chat, ocr } = makeChat();
+    ocr.textsForChat.mockResolvedValue(['发票金额 12']);
+
+    const result = await chat.complete(
+      sessionPayload({
+        messages: [{ role: 'user', content: '这是什么' }],
+        attachments: [{ kind: 'image', name: 'a.png', url: 'https://cdn.example/a.png' }],
+      }),
+    );
+
+    expect(result.reply).toBe('图里是发票');
+    expect(ocr.textsForChat).toHaveBeenCalledWith([{ url: 'https://cdn.example/a.png' }]);
+    const sent = JSON.parse(String(fetchMock.mock.calls[0][1].body)) as {
+      messages: Array<{
+        role: string;
+        content: string | Array<{ type: string; text?: string; image_url?: { url: string } }>;
+      }>;
+    };
+    const last = sent.messages.at(-1);
+    const text = Array.isArray(last?.content)
+      ? last.content.find((part) => part.type === 'text')?.text ?? ''
+      : String(last?.content ?? '');
+    expect(text).toContain('发票金额 12');
+    expect(JSON.stringify(sent)).toContain('https://cdn.example/a.png');
+    expect(JSON.stringify(sent)).not.toContain('data:image');
   });
 
   it('uses wiki pages only when the retrieval score is high enough', async () => {

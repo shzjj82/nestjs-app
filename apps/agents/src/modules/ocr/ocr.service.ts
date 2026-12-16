@@ -65,6 +65,32 @@ export class OcrService {
     return recognized.filter(Boolean);
   }
 
+  /** 聊天附件：按传入顺序返回识别文字，失败的那张是空串，不丢掉后面的图。 */
+  async textsForChat(images: Array<{ url?: string }>): Promise<string[]> {
+    if (!images.length) {
+      return [];
+    }
+    if (!ocrConfigured()) {
+      this.logger.warn('skip chat image ocr: AI_OCR_NOT_CONFIGURED');
+      return images.map(() => '');
+    }
+    const recognized = await mapPool(images.slice(0, MAX_IMAGES), 3, async (image) => {
+      try {
+        const url = image.url?.trim() ?? '';
+        if (!/^https?:\/\//i.test(url)) {
+          return '';
+        }
+        return (await this.engine.recognizeUrl(url)).text.trim().slice(0, OCR_TEXT_MAX);
+      } catch (err) {
+        this.logger.warn(
+          `skip chat image ocr: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return '';
+      }
+    });
+    return images.map((_, index) => recognized[index] ?? '');
+  }
+
   /** 索引用：失败或未配置的图片跳过，不让整篇文档索引失败。 */
   async textsForIndex(
     urls: string[],

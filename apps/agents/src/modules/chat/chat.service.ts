@@ -8,6 +8,7 @@ import type {
 import { addModelUsage, asRecord, linkifyBareCitations, rpcFail, type ModelUsage } from '@app/common';
 import type { ConversationEntity } from '../conversations/entity/conversation.entity';
 import { RagPort } from '../rag/rag-port';
+import { OcrService } from '../ocr/ocr.service';
 import { aiConfigured, aiModel, aiTimeoutMs } from '../../ai/env';
 import { parseChatInput } from './input';
 import { PromptsService } from '../prompts/prompts.service';
@@ -26,6 +27,7 @@ export class ChatService {
     private readonly conversations: ConversationsService,
     private readonly prompts: PromptsService,
     private readonly tools: ChatToolChooser,
+    private readonly ocr: OcrService,
   ) {}
 
   status() {
@@ -232,6 +234,7 @@ export class ChatService {
       rag: this.rag,
       prompts: this.prompts,
       tools: this.tools,
+      ocr: this.ocr,
     };
   }
 }

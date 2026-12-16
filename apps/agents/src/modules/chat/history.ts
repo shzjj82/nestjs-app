@@ -44,12 +44,14 @@ export function describeAttachments(attachments: AgentChatAttachment[]): {
   return { imageUrls, textParts };
 }
 
-export function contextAppendix(attachments: AgentChatAttachment[]): string {
+export function contextAppendix(attachments: AgentChatAttachment[], imageNotes: string[] = []): string {
   const { imageUrls, textParts } = describeAttachments(attachments);
-  return [
-    imageUrls.length ? `可用图片 URL：\n${imageUrls.join('\n')}` : '',
-    textParts.length ? textParts.join('\n\n') : '',
-  ]
+  const notes = imageNotes.length
+    ? imageNotes
+    : imageUrls
+        .filter((url) => /^https?:\/\//i.test(url))
+        .map((url, index) => `【图片 ${index + 1}】${url}`);
+  return [notes.join('\n\n'), textParts.length ? textParts.join('\n\n') : '']
     .filter(Boolean)
     .join('\n\n');
 }

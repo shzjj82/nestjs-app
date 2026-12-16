@@ -47,9 +47,12 @@ describe('attachments', () => {
     ]);
     expect(imageUrls).toEqual(['https://cdn.example/a.png']);
     expect(textParts[0]).toContain('【附件文本：note.md】');
-    expect(contextAppendix([
-      { kind: 'image', name: 'a.png', url: 'https://cdn.example/a.png' },
-    ])).toContain('可用图片 URL');
+    expect(
+      contextAppendix([{ kind: 'image', name: 'a.png', url: 'https://cdn.example/a.png' }]),
+    ).toContain('【图片 1】https://cdn.example/a.png');
+    expect(
+      contextAppendix([{ kind: 'image', name: 'a.png', url: 'data:image/png;base64,abc' }]),
+    ).not.toContain('data:image');
   });
 });
 
@@ -62,7 +65,7 @@ describe('buildHistoryMessages', () => {
         { role: 'assistant', content: '好' },
         { role: 'user', content: '再写' },
       ],
-      '可用图片 URL：\nhttps://cdn.example/a.png',
+      '【图片：a.png】\n合同编号 12',
       ['https://cdn.example/a.png'],
       true,
     );
@@ -209,5 +212,19 @@ describe('parseChatInput', () => {
     expect(input.system).toBe('自定义');
     expect(input.sync).toBe(true);
     expect(input.messages).toEqual([{ role: 'user', content: '写一句' }]);
+  });
+
+  it('rejects base64 image attachments', () => {
+    expect(() =>
+      parseChatInput({
+        messages: [{ role: 'user', content: '看图' }],
+        attachments: [{ kind: 'image', name: 'a.png', url: 'data:image/png;base64,abc' }],
+      }),
+    ).toThrow(RpcException);
+    const input = parseChatInput({
+      messages: [{ role: 'user', content: '看图' }],
+      attachments: [{ kind: 'image', name: 'a.png', url: 'https://cdn.example/a.png' }],
+    });
+    expect(input.attachments).toEqual([{ kind: 'image', name: 'a.png', url: 'https://cdn.example/a.png' }]);
   });
 });

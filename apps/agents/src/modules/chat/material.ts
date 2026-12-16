@@ -1,10 +1,12 @@
 import { Logger } from '@nestjs/common';
 import { asRecord, collapseWikiSources, type AgentChatInput, type AgentRagSource, type ModelUsage } from '@app/common';
 import { RagPort } from '../rag/rag-port';
+import { OcrService } from '../ocr/ocr.service';
 import { PROMPT_CODES } from '../prompts/codes';
 import { PromptsService } from '../prompts/prompts.service';
-import { applyRagPolicy, contextAppendix, describeAttachments, todoListAppendix, todoStatusFilter, webResultsAppendix } from './messages';
+import { applyRagPolicy, todoListAppendix, todoStatusFilter, webResultsAppendix } from './messages';
 import { buildHistoryMessages } from './history';
+import { understandAttachments } from './understand';
 import { LIST_TODOS, LOOKUP_MATERIAL, type ChosenTool, type ChatToolChooser } from './tool-choice';
 import { searchWeb } from './web-search';
 
@@ -14,13 +16,15 @@ export async function prepareTurn(
     rag: RagPort;
     prompts: PromptsService;
     tools: ChatToolChooser;
+    ocr: OcrService;
   },
   input: AgentChatInput,
   rawPayload: unknown,
 ) {
   const attachments = input.attachments ?? [];
-  const { imageUrls } = describeAttachments(attachments);
-  let appendix = contextAppendix(attachments);
+  const understood = await understandAttachments(deps.ocr, deps.logger, attachments);
+  const imageUrls = understood.visionUrls;
+  let appendix = understood.appendix;
   const systemTask = input.system?.trim()
     ? Promise.resolve(input.system.trim())
     : deps.prompts.text(PROMPT_CODES.chatDefault);
