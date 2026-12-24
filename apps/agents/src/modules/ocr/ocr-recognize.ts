@@ -4,19 +4,14 @@ import { aiTimeoutMs, ocrModel } from '../../ai/env';
 import { addModelUsage, type ModelUsage } from '@app/common';
 import { OcrCacheEntity } from './entity/cache.entity';
 import { OcrItem } from './entity/job.entity';
-import { PROMPT_CODES } from '../prompts/codes';
-import { PromptsService } from '../prompts/prompts.service';
-import { requestOcrText } from './ocr-client';
+import { requestOcrFile, requestOcrText } from './ocr-client';
 import { ocrCacheKey, unwrapOcrMarkdown, type OcrFormat } from './ocr-format';
 
 export const OCR_TEXT_MAX = 80_000;
 
 /** 识别单张图并读写缓存。任务编排留在 OcrService。 */
 export class OcrEngine {
-  constructor(
-    private readonly cache: Repository<OcrCacheEntity>,
-    private readonly prompts: PromptsService,
-  ) {}
+  constructor(private readonly cache: Repository<OcrCacheEntity>) {}
 
   async recognizeAll(
     urls: string[],
@@ -61,17 +56,16 @@ export class OcrEngine {
     if (cached && cached.model === model) {
       return cached.text;
     }
-    const dataUrl = `data:${mime};base64,${bytes.toString('base64')}`;
-    const text = (await this.callOcr(dataUrl)).text;
+    const recognized = await this.callOcrBytes(bytes, mime);
     await this.cache.save(
       this.cache.create({
         urlHash,
         url: `embedded:${urlHash}`,
-        text,
+        text: recognized.text,
         model,
       }),
     );
-    return text;
+    return recognized.text;
   }
 
   async recognizeUrl(
@@ -103,17 +97,8 @@ export class OcrEngine {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), aiTimeoutMs());
     try {
-      const prompt = await this.prompts.text(
-        format === 'markdown'
-          ? PROMPT_CODES.ocrImageFormat
-          : PROMPT_CODES.ocrImage,
-      );
-      const recognized = await requestOcrText(url, prompt, controller.signal);
-      const text =
-        format === 'markdown'
-          ? unwrapOcrMarkdown(recognized.text)
-          : recognized.text;
-      return { text, usage: recognized.usage };
+      const recognized = await requestOcrText(url, controller.signal);
+      return { text: formatText(recognized.text, format), usage: recognized.usage };
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
         throw new Error('OCR_TIMEOUT');
@@ -123,4 +108,30 @@ export class OcrEngine {
       clearTimeout(timer);
     }
   }
+
+  private async callOcrBytes(
+    bytes: Buffer,
+    mime: string,
+  ): Promise<{ text: string; usage: ModelUsage | null }> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), aiTimeoutMs());
+    try {
+      const recognized = await requestOcrFile(
+        { bytes, mime, filename: mime.includes('png') ? 'image.png' : 'image.jpg' },
+        controller.signal,
+      );
+      return { text: recognized.text, usage: recognized.usage };
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new Error('OCR_TIMEOUT');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+function formatText(text: string, format: OcrFormat): string {
+  return format === 'markdown' ? unwrapOcrMarkdown(text) : text;
 }

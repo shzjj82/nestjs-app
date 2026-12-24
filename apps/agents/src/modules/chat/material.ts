@@ -1,14 +1,12 @@
 import { Logger } from '@nestjs/common';
 import { asRecord, collapseWikiSources, type AgentChatInput, type AgentRagSource, type ModelUsage } from '@app/common';
 import { RagPort } from '../rag/rag-port';
-import { OcrService } from '../ocr/ocr.service';
 import { PROMPT_CODES } from '../prompts/codes';
 import { PromptsService } from '../prompts/prompts.service';
-import { applyRagPolicy, todoListAppendix, todoStatusFilter, webResultsAppendix } from './messages';
+import { applyRagPolicy, todoListAppendix, todoStatusFilter } from './messages';
 import { buildHistoryMessages } from './history';
 import { understandAttachments } from './understand';
 import { LIST_TODOS, LOOKUP_MATERIAL, type ChosenTool, type ChatToolChooser } from './tool-choice';
-import { searchWeb } from './web-search';
 
 export async function prepareTurn(
   deps: {
@@ -16,13 +14,12 @@ export async function prepareTurn(
     rag: RagPort;
     prompts: PromptsService;
     tools: ChatToolChooser;
-    ocr: OcrService;
   },
   input: AgentChatInput,
   rawPayload: unknown,
 ) {
   const attachments = input.attachments ?? [];
-  const understood = await understandAttachments(deps.ocr, deps.logger, attachments);
+  const understood = await understandAttachments(attachments);
   const imageUrls = understood.visionUrls;
   let appendix = understood.appendix;
   const systemTask = input.system?.trim()
@@ -70,14 +67,13 @@ export async function prepareTurn(
 }
 
 async function collectMaterial(
-  deps: { logger: Logger; rag: RagPort; prompts: PromptsService },
+  deps: { rag: RagPort; prompts: PromptsService },
   payload: unknown,
   query: string,
   topK?: number,
 ) {
-  const [found, web, promptBodies] = await Promise.all([
+  const [found, promptBodies] = await Promise.all([
     deps.rag.searchForChat({ payload: asRecord(payload), query, topK }),
-    lookupWeb(deps.logger, query),
     ragPromptBodies(deps.prompts),
   ]);
   const policy = applyRagPolicy(found, query);
@@ -88,10 +84,6 @@ async function collectMaterial(
     if (policy.context) {
       parts.push(policy.context);
     }
-  }
-  if (web.length) {
-    prompts.push(promptBodies[PROMPT_CODES.chatWeb]);
-    parts.push(webResultsAppendix(web));
   }
   return {
     prompts,
@@ -119,18 +111,9 @@ async function collectTodos(
 }
 
 async function ragPromptBodies(prompts: PromptsService): Promise<Record<string, string>> {
-  const codes = [PROMPT_CODES.chatRagGrounded, PROMPT_CODES.chatRagGroundedOutside, PROMPT_CODES.chatWeb];
+  const codes = [PROMPT_CODES.chatRagGrounded, PROMPT_CODES.chatRagGroundedOutside];
   const bodies = await Promise.all(codes.map((code) => prompts.text(code)));
   return Object.fromEntries(codes.map((code, index) => [code, bodies[index]]));
-}
-
-async function lookupWeb(logger: Logger, query: string) {
-  try {
-    return await searchWeb(query);
-  } catch (err) {
-    logger.warn(`web search failed: ${err instanceof Error ? err.message : String(err)}`);
-    return [];
-  }
 }
 
 function toolsOf(value: ChosenTool[] | { tools?: ChosenTool[] }): ChosenTool[] {

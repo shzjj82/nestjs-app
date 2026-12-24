@@ -1,6 +1,4 @@
-import { Logger } from '@nestjs/common';
 import type { AgentChatAttachment } from '@app/common';
-import { OcrService } from '../ocr/ocr.service';
 
 const CHAT_IMAGE_MAX = 6;
 
@@ -14,10 +12,8 @@ export function publicImageUrl(url: string): string {
   return /^https?:\/\//i.test(value) ? value : '';
 }
 
-/** 识别已上传的图片文件，把文字交给对话模型。 */
+/** 聊天图片直接交给 Flash 看图；文本附件仍写入附录。 */
 export async function understandAttachments(
-  ocr: Pick<OcrService, 'textsForChat'>,
-  logger: Logger,
   attachments: AgentChatAttachment[],
 ): Promise<UnderstoodAttachments> {
   const images = attachments
@@ -27,29 +23,11 @@ export async function understandAttachments(
     .filter((item): item is Extract<AgentChatAttachment, { kind: 'text' }> => item.kind === 'text')
     .map((item) => `【附件文本：${item.name}】\n${item.text.slice(0, 12000)}`);
 
-  const jobs = images.map((item) => ({
-    name: item.name,
-    url: publicImageUrl(item.url),
-  }));
-
-  let recognized: string[] = [];
-  try {
-    recognized = await ocr.textsForChat(jobs.map((item) => ({ url: item.url })));
-  } catch (err) {
-    logger.warn(`chat attachment ocr failed: ${err instanceof Error ? err.message : String(err)}`);
-    recognized = jobs.map(() => '');
-  }
-
-  const imageNotes = jobs.map((item, index) => {
-    const text = (recognized[index] ?? '').trim();
-    if (text) {
-      return `【图片：${item.name}】\n${text}`;
-    }
-    return `【图片：${item.name}】未能识别出文字或画面内容。`;
-  });
+  const visionUrls = images.map((item) => publicImageUrl(item.url)).filter(Boolean);
+  const imageNotes = images.map((item) => `【图片：${item.name}】`);
 
   return {
-    visionUrls: jobs.map((item) => item.url).filter(Boolean),
+    visionUrls,
     appendix: [...imageNotes, ...texts].filter(Boolean).join('\n\n'),
   };
 }

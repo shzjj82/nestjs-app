@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import type {
   AgentChatInput,
   AgentChatResult,
@@ -8,7 +8,7 @@ import type {
 import { addModelUsage, asRecord, linkifyBareCitations, rpcFail, type ModelUsage } from '@app/common';
 import type { ConversationEntity } from '../conversations/entity/conversation.entity';
 import { RagPort } from '../rag/rag-port';
-import { OcrService } from '../ocr/ocr.service';
+import { CHAT_MODEL, type ChatModelPort } from '../../ai/chat-model.port';
 import { aiConfigured, aiModel, aiTimeoutMs } from '../../ai/env';
 import { parseChatInput } from './input';
 import { PromptsService } from '../prompts/prompts.service';
@@ -27,7 +27,7 @@ export class ChatService {
     private readonly conversations: ConversationsService,
     private readonly prompts: PromptsService,
     private readonly tools: ChatToolChooser,
-    private readonly ocr: OcrService,
+    @Inject(CHAT_MODEL) private readonly model: ChatModelPort,
   ) {}
 
   status() {
@@ -55,16 +55,24 @@ export class ChatService {
       let reply = '';
       let usage = prepared.toolUsage;
       try {
-        const first = await callModel(this.logger,
+        const first = await callModel(
+          this.model,
+          this.logger,
           prepared.imageUrls.length ? prepared.withVision : prepared.textOnly,
           controller.signal,
-          false,
+          true,
         );
         reply = first.text;
         usage = addModelUsage(usage, first.usage);
       } catch (err) {
         if (prepared.imageUrls.length && isUpstreamError(err)) {
-          const fallback = await callModel(this.logger, prepared.textOnly, controller.signal, false);
+          const fallback = await callModel(
+            this.model,
+            this.logger,
+            prepared.textOnly,
+            controller.signal,
+            true,
+          );
           reply = fallback.text;
           usage = addModelUsage(usage, fallback.usage);
         } else {
@@ -138,10 +146,12 @@ export class ChatService {
     try {
       try {
         for await (const delta of iterateUpstream(
+          this.model,
           this.logger,
           prepared.imageUrls.length ? prepared.withVision : prepared.textOnly,
           controller.signal,
           spent,
+          true,
         )) {
           reply += delta;
           yield { delta };
@@ -149,7 +159,14 @@ export class ChatService {
         }
       } catch (err) {
         if (prepared.imageUrls.length && reply === '' && isUpstreamError(err)) {
-          for await (const delta of iterateUpstream(this.logger, prepared.textOnly, controller.signal, spent)) {
+          for await (const delta of iterateUpstream(
+            this.model,
+            this.logger,
+            prepared.textOnly,
+            controller.signal,
+            spent,
+            true,
+          )) {
             reply += delta;
             yield { delta };
             flush(false, false);
@@ -234,7 +251,6 @@ export class ChatService {
       rag: this.rag,
       prompts: this.prompts,
       tools: this.tools,
-      ocr: this.ocr,
     };
   }
 }

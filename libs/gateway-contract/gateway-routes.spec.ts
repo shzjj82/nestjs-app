@@ -215,6 +215,9 @@ describe('matchRoute', () => {
     expect(matchRoute('POST', '/agents/vision')?.override).toBe(true);
     expect(matchRoute('POST', '/agents/vision')?.auth).toEqual(['jwt']);
     expect(matchRoute('POST', '/agents/vision')?.pattern).toBe(MQTT_PATTERNS.AGENTS_VISION_PARSE);
+    expect(matchRoute('POST', '/agents/asr')?.override).toBe(true);
+    expect(matchRoute('POST', '/agents/asr')?.pattern).toBe(MQTT_PATTERNS.AGENTS_ASR);
+    expect(matchRoute('POST', '/wiki/agents/asr')?.pattern).toBe(MQTT_PATTERNS.WIKI_AGENTS_ASR);
     expect(matchRoute('POST', '/agents/chat/async')).toBeNull();
     expect(matchRoute('GET', '/agents/jobs/job-1')).toBeNull();
   });

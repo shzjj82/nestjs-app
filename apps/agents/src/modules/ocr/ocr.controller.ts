@@ -8,7 +8,7 @@ export class OcrController {
   constructor(private readonly ocr: OcrService) {}
 
   @MessagePattern(sharePattern(MQTT_GROUPS.AGENTS, MQTT_PATTERNS.AGENTS_OCR))
-  @ApiDoc({ name: '同步图片识别', description: '等待 qwen3.5-ocr 结果后一次返回' })
+  @ApiDoc({ name: '同步图片识别', description: '等待 DeepSeek OCR 结果后一次返回' })
   recognize(payload: unknown) {
     return this.ocr.recognize(payload);
   }

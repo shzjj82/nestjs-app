@@ -5,6 +5,7 @@ import { ChatModule } from './modules/chat/chat.module';
 import { ConversationsModule } from './modules/conversations/conversations.module';
 import { OcrModule } from './modules/ocr/ocr.module';
 import { RagModule } from './modules/rag/rag.module';
+import { SpeechModule } from './modules/speech/speech.module';
 import { VisionModule } from './modules/vision/vision.module';
 
 @Module({
@@ -14,6 +15,7 @@ import { VisionModule } from './modules/vision/vision.module';
     OcrModule,
     RagModule,
     VisionModule,
+    SpeechModule,
     ApiDocsModule.forService({
       service: 'agents',
       label: '智能体模块',

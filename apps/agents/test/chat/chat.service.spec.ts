@@ -16,6 +16,8 @@ import type { ConversationsService } from '../../src/modules/conversations/conve
 import { PROMPT_CODES } from '../../src/modules/prompts/codes';
 import type { PromptsService } from '../../src/modules/prompts/prompts.service';
 import type { RagPort } from '../../src/modules/rag/rag-port';
+import type { ChatModelPort } from '../../src/ai/chat-model.port';
+import type { UpstreamMessage } from '../../src/modules/chat/history';
 
 const PROMPT_BODIES: Record<string, string> = {
   [PROMPT_CODES.chatDefault]: '你是中文写作搭档',
@@ -52,7 +54,20 @@ function makeConversations(overrides?: Partial<ConversationsService>) {
   } as unknown as ConversationsService;
 }
 
-function makeChat(conversations = makeConversations()) {
+function makeModel(reply = '你好'): ChatModelPort & {
+  complete: jest.Mock;
+  stream: jest.Mock;
+} {
+  return {
+    complete: jest.fn(async () => ({ text: reply, usage: null })),
+    stream: jest.fn(async function* () {
+      yield reply;
+    }),
+    chooseTools: jest.fn(async () => ({ toolCalls: [], usage: null })),
+  };
+}
+
+function makeChat(conversations = makeConversations(), model = makeModel()) {
   const rag = {
     status: () => ({
       enabled: false,
@@ -68,23 +83,26 @@ function makeChat(conversations = makeConversations()) {
   const tools = {
     choose: jest.fn(async (query: string) => [{ name: LOOKUP_MATERIAL, query }] as ChosenTool[]),
   } as ChatToolChooser & { choose: jest.Mock };
-  const ocr = {
-    textsForChat: jest.fn(async (images: unknown[]) => images.map(() => '')),
-  };
   return {
-    chat: new ChatService(rag, conversations, prompts, tools, ocr as never),
+    chat: new ChatService(rag, conversations, prompts, tools, model),
     conversations,
     rag,
     tools,
-    ocr,
+    model,
   };
 }
 
-function sentSystem(fetchMock: jest.Mock): string {
-  const body = JSON.parse(String(fetchMock.mock.calls[0][1].body)) as {
-    messages: Array<{ role: string; content: string }>;
-  };
-  return body.messages.map((item) => (typeof item.content === 'string' ? item.content : '')).join('\n');
+function sentText(messages: UpstreamMessage[]): string {
+  return messages
+    .map((item) => {
+      if (typeof item.content === 'string') {
+        return item.content;
+      }
+      return item.content
+        .map((part) => (part.type === 'text' ? part.text : part.image_url.url))
+        .join('\n');
+    })
+    .join('\n');
 }
 
 function sessionPayload(body: Record<string, unknown>) {
@@ -97,12 +115,6 @@ function sessionPayload(body: Record<string, unknown>) {
 
 describe('ChatService', () => {
   const originalKey = process.env.AI_API_KEY;
-  const originalSearx = process.env.SEARXNG_URL;
-  const originalFetch = global.fetch;
-
-  beforeEach(() => {
-    delete process.env.SEARXNG_URL;
-  });
 
   afterEach(() => {
     if (originalKey === undefined) {
@@ -110,12 +122,6 @@ describe('ChatService', () => {
     } else {
       process.env.AI_API_KEY = originalKey;
     }
-    if (originalSearx === undefined) {
-      delete process.env.SEARXNG_URL;
-    } else {
-      process.env.SEARXNG_URL = originalSearx;
-    }
-    global.fetch = originalFetch;
   });
 
   it('status hides secrets and reports disabled without a key', () => {
@@ -137,12 +143,7 @@ describe('ChatService', () => {
 
   it('returns a trimmed reply and conversationId, then persists the turn', async () => {
     process.env.AI_API_KEY = 'test-key';
-    global.fetch = jest.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ choices: [{ message: { content: '  你好  ' } }] }),
-    }) as unknown as typeof fetch;
-
-    const { chat, conversations } = makeChat();
+    const { chat, conversations, model } = makeChat(makeConversations(), makeModel('  你好  '));
     const result = await chat.complete(
       sessionPayload({ messages: [{ role: 'user', content: '写一句开场白' }] }),
     );
@@ -153,33 +154,20 @@ describe('ChatService', () => {
         assistantContent: '你好',
       }),
     );
-    expect(global.fetch).toHaveBeenCalledWith(
-      expect.stringMatching(/\/chat\/completions$/),
-      expect.objectContaining({
-        method: 'POST',
-        headers: expect.objectContaining({
-          Authorization: 'Bearer test-key',
-        }),
-      }),
+    expect(model.complete).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.objectContaining({ web: true }),
     );
   });
 
   it('falls back to text-only when vision upstream fails', async () => {
     process.env.AI_API_KEY = 'test-key';
-    const fetchMock = jest
-      .fn()
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 400,
-        text: async () => 'no vision',
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ choices: [{ message: { content: 'text ok' } }] }),
-      });
-    global.fetch = fetchMock as unknown as typeof fetch;
+    const model = makeModel();
+    model.complete
+      .mockRejectedValueOnce(Object.assign(new Error('no vision'), { status: 400 }))
+      .mockResolvedValueOnce({ text: 'text ok', usage: null });
 
-    const result = await makeChat().chat.complete(
+    const result = await makeChat(makeConversations(), model).chat.complete(
       sessionPayload({
         messages: [{ role: 'user', content: '看图' }],
         attachments: [{ kind: 'image', name: 'a.png', url: 'https://cdn.example/a.png' }],
@@ -187,7 +175,7 @@ describe('ChatService', () => {
     );
     expect(result.reply).toBe('text ok');
     expect(result.conversationId).toBe('conv-1');
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(model.complete).toHaveBeenCalledTimes(2);
   });
 
   it('rejects image attachments that are still base64', async () => {
@@ -202,15 +190,9 @@ describe('ChatService', () => {
     ).rejects.toThrow(RpcException);
   });
 
-  it('reads an uploaded image url and keeps ocr text in the prompt', async () => {
+  it('sends an uploaded image url to the vision model', async () => {
     process.env.AI_API_KEY = 'test-key';
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ choices: [{ message: { content: '图里是发票' } }] }),
-    });
-    global.fetch = fetchMock as unknown as typeof fetch;
-    const { chat, ocr } = makeChat();
-    ocr.textsForChat.mockResolvedValue(['发票金额 12']);
+    const { chat, model } = makeChat(makeConversations(), makeModel('图里是发票'));
 
     const result = await chat.complete(
       sessionPayload({
@@ -220,55 +202,20 @@ describe('ChatService', () => {
     );
 
     expect(result.reply).toBe('图里是发票');
-    expect(ocr.textsForChat).toHaveBeenCalledWith([{ url: 'https://cdn.example/a.png' }]);
-    const sent = JSON.parse(String(fetchMock.mock.calls[0][1].body)) as {
-      messages: Array<{
-        role: string;
-        content: string | Array<{ type: string; text?: string; image_url?: { url: string } }>;
-      }>;
-    };
-    const last = sent.messages.at(-1);
-    const text = Array.isArray(last?.content)
-      ? last.content.find((part) => part.type === 'text')?.text ?? ''
-      : String(last?.content ?? '');
-    expect(text).toContain('发票金额 12');
-    expect(JSON.stringify(sent)).toContain('https://cdn.example/a.png');
-    expect(JSON.stringify(sent)).not.toContain('data:image');
+    const messages = model.complete.mock.calls[0][0] as UpstreamMessage[];
+    const sent = JSON.stringify(messages);
+    expect(sent).toContain('https://cdn.example/a.png');
+    expect(sent).toContain('【图片：a.png】');
+    expect(sent).not.toContain('data:image');
+    expect(sent).not.toContain('发票金额');
   });
 
-  it('uses wiki pages only when the retrieval score is high enough', async () => {
+  it('keeps wiki sources when the question asks for an outside definition', async () => {
     process.env.AI_API_KEY = 'test-key';
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ choices: [{ message: { content: '根据资料' } }] }),
-    });
-    global.fetch = fetchMock as unknown as typeof fetch;
-    const { chat, rag } = makeChat();
-    rag.searchForChat.mockResolvedValue([
-      { docId: '1', title: '弱标题', slug: 'weak', chunkIndex: 0, content: '只有标题', score: 0.2, sourceType: 'editorjs' },
-      { docId: '2', title: 'Fiber详解', slug: 'fiber', chunkIndex: 0, content: 'Fiber 把渲染拆成单元', score: 0.8, sourceType: 'editorjs' },
-    ]);
-
-    const result = await chat.complete(
-      sessionPayload({ rag: true, messages: [{ role: 'user', content: 'Fiber 是什么' }] }),
+    const { chat, rag, model } = makeChat(
+      makeConversations(),
+      makeModel('资料加上通用定义'),
     );
-
-    expect(result.sources?.map((item) => item.title)).toEqual(['Fiber详解']);
-    const sent = sentSystem(fetchMock);
-    expect(sent).toContain('只根据下方参考资料');
-    expect(sent).toContain('Fiber 把渲染拆成单元');
-    expect(sent).not.toContain('只有标题');
-    expect(sent).not.toContain('以下不是知识库内容');
-  });
-
-  it('adds a labeled general definition when the user asks how it is defined online', async () => {
-    process.env.AI_API_KEY = 'test-key';
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ choices: [{ message: { content: '资料加上通用定义' } }] }),
-    });
-    global.fetch = fetchMock as unknown as typeof fetch;
-    const { chat, rag } = makeChat();
     rag.searchForChat.mockResolvedValue([
       { docId: '2', title: 'Fiber详解', slug: 'fiber', chunkIndex: 0, content: 'Fiber 把渲染拆成单元', score: 0.8, sourceType: 'editorjs' },
     ]);
@@ -278,35 +225,15 @@ describe('ChatService', () => {
     );
 
     expect(result.sources?.map((item) => item.title)).toEqual(['Fiber详解']);
-    const sent = sentSystem(fetchMock);
+    const sent = sentText(model.complete.mock.calls[0][0] as UpstreamMessage[]);
     expect(sent).toContain('Fiber 把渲染拆成单元');
     expect(sent).toContain('以下不是知识库内容');
+    expect(model.complete.mock.calls[0][1]).toEqual(expect.objectContaining({ web: true }));
   });
 
-  it('puts SearXNG hits next to the wiki pages', async () => {
+  it('lets Flash search the web instead of injecting SearXNG hits', async () => {
     process.env.AI_API_KEY = 'test-key';
-    process.env.SEARXNG_URL = 'http://127.0.0.1:8888';
-    const fetchMock = jest
-      .fn()
-      .mockImplementation(async (url: string) => {
-        if (String(url).includes('/search')) {
-          return {
-            ok: true,
-            json: async () => ({
-              results: [
-                { title: 'React Fiber', url: 'https://react.dev/fiber', content: 'A unit of work' },
-                { title: 'skip', url: 'not-a-url', content: 'no' },
-              ],
-            }),
-          };
-        }
-        return {
-          ok: true,
-          json: async () => ({ choices: [{ message: { content: '综合' } }] }),
-        };
-      });
-    global.fetch = fetchMock as unknown as typeof fetch;
-    const { chat, rag } = makeChat();
+    const { chat, rag, model } = makeChat(makeConversations(), makeModel('综合'));
     rag.searchForChat.mockResolvedValue([
       { docId: '2', title: 'Fiber详解', slug: 'fiber', chunkIndex: 0, content: 'Fiber 把渲染拆成单元', score: 0.8, sourceType: 'editorjs' },
     ]);
@@ -316,26 +243,18 @@ describe('ChatService', () => {
     );
 
     expect(result.sources?.map((item) => item.title)).toEqual(['Fiber详解']);
-    const chatCall = fetchMock.mock.calls.find((call) => String(call[0]).includes('/chat/completions'));
-    const body = JSON.parse(String(chatCall?.[1].body)) as {
-      messages: Array<{ content: string | unknown }>;
-    };
-    const sent = body.messages.map((item) => (typeof item.content === 'string' ? item.content : '')).join('\n');
+    const sent = sentText(model.complete.mock.calls[0][0] as UpstreamMessage[]);
     expect(sent).toContain('Fiber 把渲染拆成单元');
-    expect(sent).toContain('【网上结果】');
-    expect(sent).toContain('[React Fiber](https://react.dev/fiber)');
-    expect(sent).toContain('[标题](https://地址)');
-    expect(sent).not.toContain('not-a-url');
+    expect(sent).not.toContain('【网上结果】');
+    expect(model.complete.mock.calls[0][1]).toEqual(expect.objectContaining({ web: true }));
   });
 
   it('searches the library for a bare topic such as a heap algorithm', async () => {
     process.env.AI_API_KEY = 'test-key';
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ choices: [{ message: { content: '最小堆是完全二叉树' } }] }),
-    });
-    global.fetch = fetchMock as unknown as typeof fetch;
-    const { chat, rag } = makeChat();
+    const { chat, rag, model } = makeChat(
+      makeConversations(),
+      makeModel('最小堆是完全二叉树'),
+    );
     rag.searchForChat.mockResolvedValue([
       { docId: '3', title: '堆', slug: 'heap', chunkIndex: 0, content: '最小堆的根是最小值', score: 0.8, sourceType: 'editorjs' },
     ]);
@@ -346,34 +265,27 @@ describe('ChatService', () => {
 
     expect(rag.searchForChat).toHaveBeenCalled();
     expect(rag.listTodosForChat).not.toHaveBeenCalled();
-    expect(sentSystem(fetchMock)).toContain('最小堆的根是最小值');
+    expect(sentText(model.complete.mock.calls[0][0] as UpstreamMessage[])).toContain('最小堆的根是最小值');
   });
 
   it('answers small talk without the knowledge-base miss line', async () => {
     process.env.AI_API_KEY = 'test-key';
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ choices: [{ message: { content: '你好' } }] }),
-    });
-    global.fetch = fetchMock as unknown as typeof fetch;
-    const { chat, rag, tools } = makeChat();
+    const { chat, rag, tools, model } = makeChat();
     tools.choose.mockResolvedValue([]);
 
     await chat.complete(sessionPayload({ rag: true, messages: [{ role: 'user', content: '你好呀' }] }));
 
     expect(rag.searchForChat).not.toHaveBeenCalled();
     expect(rag.listTodosForChat).not.toHaveBeenCalled();
-    expect(sentSystem(fetchMock)).not.toContain('以下不是知识库内容');
+    expect(sentText(model.complete.mock.calls[0][0] as UpstreamMessage[])).not.toContain('以下不是知识库内容');
   });
 
   it('answers a personal task from the todo list', async () => {
     process.env.AI_API_KEY = 'test-key';
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ choices: [{ message: { content: '你有一项待办' } }] }),
-    });
-    global.fetch = fetchMock as unknown as typeof fetch;
-    const { chat, rag, tools } = makeChat();
+    const { chat, rag, tools, model } = makeChat(
+      makeConversations(),
+      makeModel('你有一项待办'),
+    );
     tools.choose.mockImplementation(async (query: string) => [{ name: LIST_TODOS, query }]);
     rag.listTodosForChat.mockResolvedValue({
       available: true,
@@ -388,7 +300,7 @@ describe('ChatService', () => {
     expect(rag.listTodosForChat).toHaveBeenCalledWith(
       expect.objectContaining({ status: 'pending,in_progress' }),
     );
-    const sent = sentSystem(fetchMock);
+    const sent = sentText(model.complete.mock.calls[0][0] as UpstreamMessage[]);
     expect(sent).toContain('只根据下方「我的待办」回答');
     expect(sent).toContain('交报告');
     expect(sent).not.toContain('以下不是知识库内容');
@@ -396,12 +308,7 @@ describe('ChatService', () => {
 
   it('drops weak hits without the knowledge-base miss line', async () => {
     process.env.AI_API_KEY = 'test-key';
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ choices: [{ message: { content: '一般说明' } }] }),
-    });
-    global.fetch = fetchMock as unknown as typeof fetch;
-    const { chat, rag } = makeChat();
+    const { chat, rag, model } = makeChat(makeConversations(), makeModel('一般说明'));
     rag.searchForChat.mockResolvedValue([
       { docId: '1', title: 'React源码学习', slug: 'react', chunkIndex: 0, content: '待办：Fiber详解', score: 0.2, sourceType: 'editorjs' },
     ]);
@@ -411,30 +318,14 @@ describe('ChatService', () => {
     );
 
     expect(result.sources).toBeUndefined();
-    const sent = sentSystem(fetchMock);
+    const sent = sentText(model.complete.mock.calls[0][0] as UpstreamMessage[]);
     expect(sent).not.toContain('以下不是知识库内容');
     expect(sent).not.toContain('待办：Fiber详解');
   });
 
-  it('keeps web results when the library score is too low', async () => {
+  it('still asks Flash to search when the library score is too low', async () => {
     process.env.AI_API_KEY = 'test-key';
-    process.env.SEARXNG_URL = 'http://127.0.0.1:8888';
-    const fetchMock = jest.fn().mockImplementation(async (url: string) => {
-      if (String(url).includes('/search')) {
-        return {
-          ok: true,
-          json: async () => ({
-            results: [{ title: '开放时间', url: 'https://example.com/hours', content: '今天 9 点开门' }],
-          }),
-        };
-      }
-      return {
-        ok: true,
-        json: async () => ({ choices: [{ message: { content: '按网上的时间' } }] }),
-      };
-    });
-    global.fetch = fetchMock as unknown as typeof fetch;
-    const { chat, rag } = makeChat();
+    const { chat, rag, model } = makeChat(makeConversations(), makeModel('按网上的时间'));
     rag.searchForChat.mockResolvedValue([
       { docId: '1', title: '弱标题', slug: 'weak', chunkIndex: 0, content: '只有标题', score: 0.2, sourceType: 'editorjs' },
     ]);
@@ -444,25 +335,19 @@ describe('ChatService', () => {
     );
 
     expect(result.sources).toBeUndefined();
-    const chatCall = fetchMock.mock.calls.find((call) => String(call[0]).includes('/chat/completions'));
-    const body = JSON.parse(String(chatCall?.[1].body)) as {
-      messages: Array<{ content: string | unknown }>;
-    };
-    const sent = body.messages.map((item) => (typeof item.content === 'string' ? item.content : '')).join('\n');
-    expect(sent).toContain('【网上结果】');
-    expect(sent).toContain('[开放时间](https://example.com/hours)');
+    const sent = sentText(model.complete.mock.calls[0][0] as UpstreamMessage[]);
+    expect(sent).not.toContain('【网上结果】');
     expect(sent).not.toContain('以下不是知识库内容');
     expect(sent).not.toContain('只有标题');
+    expect(model.complete.mock.calls[0][1]).toEqual(expect.objectContaining({ web: true }));
   });
 
   it('reads todos and the library when both tools are chosen', async () => {
     process.env.AI_API_KEY = 'test-key';
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ choices: [{ message: { content: '先看任务再看制度' } }] }),
-    });
-    global.fetch = fetchMock as unknown as typeof fetch;
-    const { chat, rag, tools } = makeChat();
+    const { chat, rag, tools, model } = makeChat(
+      makeConversations(),
+      makeModel('先看任务再看制度'),
+    );
     tools.choose.mockImplementation(async (query: string) => [
       { name: LIST_TODOS, query },
       { name: LOOKUP_MATERIAL, query },
@@ -481,21 +366,18 @@ describe('ChatService', () => {
 
     expect(rag.listTodosForChat).toHaveBeenCalled();
     expect(rag.searchForChat).toHaveBeenCalled();
-    const sent = sentSystem(fetchMock);
+    const sent = sentText(model.complete.mock.calls[0][0] as UpstreamMessage[]);
     expect(sent).toContain('交报告');
     expect(sent).toContain('发票贴在后面');
   });
 
   it('maps upstream HTTP errors to AI_UPSTREAM_*', async () => {
     process.env.AI_API_KEY = 'test-key';
-    global.fetch = jest.fn().mockResolvedValue({
-      ok: false,
-      status: 429,
-      text: async () => 'rate limited',
-    }) as unknown as typeof fetch;
+    const model = makeModel();
+    model.complete.mockRejectedValue(Object.assign(new Error('rate limited'), { status: 429 }));
 
     await expect(
-      makeChat().chat.complete(
+      makeChat(makeConversations(), model).chat.complete(
         sessionPayload({ messages: [{ role: 'user', content: 'hi' }] }),
       ),
     ).rejects.toMatchObject({

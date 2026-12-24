@@ -555,7 +555,7 @@ const businessFeatures: FeatureCatalogItem[] = [
     module: '智能助手',
     code: 'agents.ocr',
     name: '图片识别',
-    description: 'qwen3.5-ocr：同步结果、异步任务、SSE 逐张返回',
+    description: 'DeepSeek OCR：同步结果、异步任务、SSE 逐张返回',
     sort: 251,
     apis: [
       'POST /agents/ocr',
@@ -567,6 +567,15 @@ const businessFeatures: FeatureCatalogItem[] = [
       'GET /wiki/agents/ocr/tasks/:id',
       'POST /wiki/agents/ocr/stream',
     ],
+  },
+  {
+    scope: 'business',
+    module: '智能助手',
+    code: 'agents.asr',
+    name: '语音识别',
+    description: 'DeepSeek ASR：上传整段 WAV 或 Ogg 音频后返回文字',
+    sort: 252,
+    apis: ['POST /agents/asr', 'POST /wiki/agents/asr'],
   },
   {
     scope: 'business',

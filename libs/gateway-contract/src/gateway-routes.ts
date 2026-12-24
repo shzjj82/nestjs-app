@@ -326,6 +326,7 @@ export const GATEWAY_ROUTES: GatewayRoute[] = [
   business({ method: 'POST', path: '/agents/ocr/tasks', client: AGENTS_CLIENT, pattern: MQTT_PATTERNS.AGENTS_OCR_TASK_CREATE, auth: ['jwt'], override: true }),
   business({ method: 'GET', path: '/agents/ocr/tasks/:id', client: AGENTS_CLIENT, pattern: MQTT_PATTERNS.AGENTS_OCR_TASK_FIND, auth: ['jwt'], override: true }),
   business({ method: 'POST', path: '/agents/ocr/stream', client: AGENTS_CLIENT, pattern: MQTT_PATTERNS.AGENTS_OCR, auth: ['jwt'], override: true }),
+  business({ method: 'POST', path: '/agents/asr', client: AGENTS_CLIENT, pattern: MQTT_PATTERNS.AGENTS_ASR, auth: ['jwt'], override: true }),
   business({ method: 'GET', path: '/wiki/agents/chat/status', client: WIKI_CLIENT, pattern: MQTT_PATTERNS.WIKI_AGENTS_CHAT_STATUS, auth: ['jwt'] }),
   business({ method: 'POST', path: '/wiki/agents/chat', client: WIKI_CLIENT, pattern: MQTT_PATTERNS.WIKI_AGENTS_CHAT, auth: ['jwt'], override: true }),
   business({ method: 'GET', path: '/wiki/agents/conversations', client: WIKI_CLIENT, pattern: MQTT_PATTERNS.WIKI_AGENTS_CONVERSATION_LIST, auth: ['jwt'] }),
@@ -338,6 +339,7 @@ export const GATEWAY_ROUTES: GatewayRoute[] = [
   business({ method: 'POST', path: '/wiki/agents/ocr/tasks', client: WIKI_CLIENT, pattern: MQTT_PATTERNS.WIKI_AGENTS_OCR_TASK_CREATE, auth: ['jwt'], override: true }),
   business({ method: 'GET', path: '/wiki/agents/ocr/tasks/:id', client: WIKI_CLIENT, pattern: MQTT_PATTERNS.WIKI_AGENTS_OCR_TASK_FIND, auth: ['jwt'], override: true }),
   business({ method: 'POST', path: '/wiki/agents/ocr/stream', client: WIKI_CLIENT, pattern: MQTT_PATTERNS.WIKI_AGENTS_OCR, auth: ['jwt'], override: true }),
+  business({ method: 'POST', path: '/wiki/agents/asr', client: WIKI_CLIENT, pattern: MQTT_PATTERNS.WIKI_AGENTS_ASR, auth: ['jwt'], override: true }),
 ];
 
 function docsContentRoutes(prefix: '/docs/documents'): GatewayRoute[] {

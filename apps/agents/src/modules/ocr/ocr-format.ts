@@ -21,6 +21,16 @@ export function ocrCacheKey(source: string, format: OcrFormat): string {
   return createHash('sha256').update(material).digest('hex');
 }
 
+/** 去掉 DeepSeek OCR 的定位标记，只留可读文字。 */
+export function stripOcrMarkup(raw: string): string {
+  return raw
+    .replace(/<｜box｜>[\s\S]*?<｜\/box｜>/g, '')
+    .replace(/<｜\/?ref｜>/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 /** 模型有时会把整篇 Markdown 再包进围栏。只拆掉最外层这一层。 */
 export function unwrapOcrMarkdown(raw: string): string {
   const text = raw.trim();

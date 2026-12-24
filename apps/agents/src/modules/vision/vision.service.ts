@@ -1,10 +1,12 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { RpcException } from '@nestjs/microservices';
 import { randomBytes } from 'crypto';
 import { Repository } from 'typeorm';
-import { asRecord, optionalString, readModelUsage, rpcFail, type ModelUsage } from '@app/common';
-import { aiApiBase, aiApiKey, aiTimeoutMs, aiVisionModel } from '../../ai/env';
+import { asRecord, optionalString, rpcFail, type ModelUsage } from '@app/common';
+import { CHAT_MODEL, type ChatModelPort } from '../../ai/chat-model.port';
+import { aiApiKey, aiTimeoutMs, aiVisionModel } from '../../ai/env';
+import type { ChatContent } from '../chat/history';
 import { VisionImageEntity } from './entity/image.entity';
 import { VisionJobEntity } from './entity/job.entity';
 import { extractJson } from './extract-json';
@@ -16,6 +18,7 @@ export class VisionService {
   constructor(
     @InjectRepository(VisionJobEntity) private readonly jobs: Repository<VisionJobEntity>,
     @InjectRepository(VisionImageEntity) private readonly images: Repository<VisionImageEntity>,
+    @Inject(CHAT_MODEL) private readonly model: ChatModelPort,
   ) {}
 
   async parse(payload: unknown) {
@@ -62,7 +65,7 @@ export class VisionService {
     }
 
     try {
-      const recognized = await callVision({
+      const recognized = await this.callVision({
         model,
         prompt,
         text,
@@ -99,69 +102,50 @@ export class VisionService {
       rpcFail(502, message);
     }
   }
+
+  private async callVision(params: {
+    model: string;
+    prompt: string;
+    text?: string;
+    imageUrls: string[];
+  }): Promise<{ text: string; usage: ModelUsage | null }> {
+    const apiKey = aiApiKey();
+    if (!apiKey) rpcFail(503, '未配置 AI_API_KEY');
+    const content: ChatContent[] = params.imageUrls.map((url) => ({
+      type: 'image_url',
+      image_url: { url },
+    }));
+    const text = [params.prompt, params.text].filter(Boolean).join('\n\n');
+    content.push({ type: 'text', text });
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), aiTimeoutMs());
+    try {
+      const recognized = await this.model.complete(
+        [{ role: 'user', content }],
+        {
+          signal: controller.signal,
+          temperature: 0.2,
+          model: params.model,
+          web: false,
+        },
+      );
+      if (recognized.text.trim()) {
+        return { text: recognized.text.trim(), usage: recognized.usage };
+      }
+      throw new Error('视觉模型响应中未找到可用文本内容');
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new Error('视觉模型调用超时');
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 }
 
 function stringList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
-}
-
-async function callVision(params: {
-  model: string;
-  prompt: string;
-  text?: string;
-  imageUrls: string[];
-}): Promise<{ text: string; usage: ModelUsage | null }> {
-  const apiKey = aiApiKey();
-  if (!apiKey) rpcFail(503, '未配置 AI_API_KEY');
-  const content: Array<Record<string, unknown>> = params.imageUrls.map((url) => ({
-    type: 'image_url',
-    image_url: { url },
-  }));
-  const text = [params.prompt, params.text].filter(Boolean).join('\n\n');
-  content.push({ type: 'text', text });
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), aiTimeoutMs());
-  try {
-    const res = await fetch(`${aiApiBase()}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      signal: controller.signal,
-      body: JSON.stringify({
-        model: params.model,
-        temperature: 0.2,
-        messages: [{ role: 'user', content }],
-      }),
-    });
-    if (!res.ok) {
-      const body = await res.text();
-      throw new Error(`视觉模型 ${res.status}: ${body.slice(0, 300)}`);
-    }
-    const data = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
-      usage?: unknown;
-    };
-    const message = data.choices?.[0]?.message?.content;
-    const usage = readModelUsage(data);
-    if (typeof message === 'string' && message.trim()) return { text: message, usage };
-    if (Array.isArray(message)) {
-      const joined = message
-        .map((part) => (typeof part === 'string' ? part : part.text || ''))
-        .join('')
-        .trim();
-      if (joined) return { text: joined, usage };
-    }
-    throw new Error('视觉模型响应中未找到可用文本内容');
-  } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') {
-      throw new Error('视觉模型调用超时');
-    }
-    throw error;
-  } finally {
-    clearTimeout(timer);
-  }
 }

@@ -150,49 +150,10 @@ docker exec nestjs-redis-1 redis-cli FLUSHALL
   本地不设 `WIKI_DATABASE_URL` 时默认值也是 docs —— 一致。
 
 
-## 九、网络搜索（SearXNG）
+## 九、网络搜索（DeepSeek Flash）
 
-**为什么本地一开始没有联网能力**：agents 的 `searxngUrl()` 读 `SEARXNG_URL`，
-留空即「本次对话不联网」（`web-search.ts:11`）。生产的 `.env` 里有
-`SEARXNG_URL=http://127.0.0.1:8888`，本地 `.env` 没配 → 功能直接消失。
-
-**生产怎么跑的**：docker 容器 `searxng`，端口只绑 `127.0.0.1:8888`，
-并挂载 `/root/searxng/settings.yml`（关键是要开 `formats: [html, json]`，
-默认只有 html，`web-search.ts` 请求的是 `format=json`）。
-
-**本地起法**（配置仓库里已有 `deploy/searxng/settings.yml`，与生产一致）：
-
-```bash
-# 拉镜像需要 Docker Desktop 的凭证助手在 PATH 里
-export PATH="$PATH:/Applications/Docker.app/Contents/Resources/bin"
-docker pull searxng/searxng:latest
-
-docker run -d --name searxng -p 127.0.0.1:8888:8080 \
-  -e SEARXNG_BASE_URL=http://127.0.0.1:8888/ \
-  -v "$PWD/deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro" \
-  searxng/searxng:latest
-
-# .env 里补上（已加）
-# SEARXNG_URL=http://127.0.0.1:8888
-# WEB_SEARCH_TIMEOUT_MS=3000
-```
-
-验证：
-
-```bash
-curl -s "http://127.0.0.1:8888/search?q=React+Fiber&format=json&language=zh-CN" \
-  -H 'Accept: application/json' | head -c 200
-```
-
-**协作行为实测**（`/wiki/agents/chat`）：
-
-| 问题 | rag=true | rag=false |
-|---|---|---|
-| React Fiber 是什么 | 用知识库（1 条来源，带 `{{cite:0}}`） | 纯模型知识 |
-| React 19 什么时候发布 | **走 web**（来源 0 条，答案带掘金链接） | 纯模型知识（也答对了） |
-| 虚拟 DOM 和 Fiber 哪个先出来 | 用知识库（2 条来源，"按你给的资料"） | 纯模型知识 |
-
-即：知识库有 → 引用知识库；没有 → 联网补。分工正常。
+对话模型换成 `deepseek-flash` 后，回答阶段会声明 `deepseek_web_search` 和 `deepseek_read_url`。
+是否联网由模型自己决定，不再请求本机 SearXNG。知识库检索仍只在 `rag: true` 且选中 `lookup_material` 时进行。
 
 ## 十、多维度测试结论（2026-12-10，生产语料）
 

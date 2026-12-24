@@ -247,7 +247,7 @@ curl -X POST http://localhost:3000/wechat/phone \
 
 ### 智能体（OpenAI 兼容 chat + RAG）
 
-独立进程 `agents`。密钥只放在该服务：`AI_API_BASE` / `AI_API_KEY` / `AI_MODEL` / `AI_EMBEDDING_MODEL` / `AI_TIMEOUT_MS`。其它业务走网关，带 `X-Biz-Code` 和登录 JWT。Postgres 需 **pgvector**（`npm run infra:up` 已用 `pgvector/pgvector:pg16`）。
+独立进程 `agents`。密钥只放在该服务：`AI_API_BASE` / `AI_API_KEY` / `AI_MODEL`（默认 `deepseek-flash`）/ `AI_EMBEDDING_MODEL` / `AI_TIMEOUT_MS`。对话经 LangChain 调用 DeepSeek；OCR 与 ASR 走 DeepSeek 工具接口。其它业务走网关，带 `X-Biz-Code` 和登录 JWT。Postgres 需 **pgvector**（`npm run infra:up` 已用 `pgvector/pgvector:pg16`）。
 
 ```bash
 # 同步：等完整 reply（网关对该 RPC 默认 90s）

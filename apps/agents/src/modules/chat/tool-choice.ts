@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { readModelUsage, type ModelUsage } from '@app/common';
-import { aiApiBase, aiApiKey, aiModel } from '../../ai/env';
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import type { ModelUsage } from '@app/common';
+import { CHAT_MODEL, type ChatModelPort } from '../../ai/chat-model.port';
+import { aiApiKey } from '../../ai/env';
 
 export const LOOKUP_MATERIAL = 'lookup_material';
 export const LIST_TODOS = 'list_todos';
@@ -36,7 +37,7 @@ const LOCAL_CHAT_TOOLS: ChatToolSpec[] = [
   {
     name: LOOKUP_MATERIAL,
     description:
-      '查知识库和公开网页。用户在问概念、事实、流程、文档内容，或只给出一个主题名时调用。可以和 list_todos 一起调用。只问自己的任务时不要调用。打招呼、改写、润色不要调用。',
+      '查知识库。用户在问概念、事实、流程、文档内容，或只给出一个主题名时调用。可以和 list_todos 一起调用。只问自己的任务时不要调用。打招呼、改写、润色不要调用。',
     parameters: {
       type: 'object',
       properties: {
@@ -82,11 +83,15 @@ export function chosenToolsFromMessage(message: unknown, fallbackQuery: string):
       return [];
     }
     const fn = (call as { function?: unknown }).function;
-    if (!fn || typeof fn !== 'object') {
-      return [];
-    }
-    const name = (fn as { name?: unknown }).name;
-    const rawArgs = (fn as { arguments?: unknown }).arguments;
+    const named = call as { name?: unknown; args?: unknown };
+    const name =
+      fn && typeof fn === 'object'
+        ? (fn as { name?: unknown }).name
+        : named.name;
+    const rawArgs =
+      fn && typeof fn === 'object'
+        ? (fn as { arguments?: unknown }).arguments
+        : named.args;
     if (typeof name !== 'string' || !KNOWN_TOOLS.has(name) || seen.has(name)) {
       continue;
     }
@@ -99,6 +104,11 @@ export function chosenToolsFromMessage(message: unknown, fallbackQuery: string):
         }
       } catch {
         return [];
+      }
+    } else if (rawArgs && typeof rawArgs === 'object' && 'query' in rawArgs) {
+      const value = (rawArgs as { query?: unknown }).query;
+      if (typeof value === 'string' && value.trim()) {
+        query = value.trim().slice(0, 2000);
       }
     }
     seen.add(name);
@@ -125,6 +135,8 @@ export function chosenToolsFromCompletion(payload: unknown, fallbackQuery: strin
 export class ChatToolChooser {
   private readonly logger = new Logger('AgentsTools');
 
+  constructor(@Inject(CHAT_MODEL) private readonly model: ChatModelPort) {}
+
   async choose(query: string): Promise<{ tools: ChosenTool[]; usage: ModelUsage | null }> {
     const text = query.trim();
     const apiKey = aiApiKey();
@@ -132,40 +144,15 @@ export class ChatToolChooser {
       return { tools: [], usage: null };
     }
     try {
-      const res = await fetch(`${aiApiBase()}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model: aiModel(),
-          temperature: 0,
-          max_tokens: 256,
-          tool_choice: 'auto',
-          tools: chatToolSpecs().map((spec) => ({
-            type: 'function',
-            function: {
-              name: spec.name,
-              description: spec.description,
-              parameters: spec.parameters,
-            },
-          })),
-          messages: [
-            { role: 'system', content: CHOICE_SYSTEM },
-            { role: 'user', content: text.slice(0, 2000) },
-          ],
-        }),
-        signal: AbortSignal.timeout(CHOICE_TIMEOUT_MS),
-      });
-      if (!res.ok) {
-        this.logger.warn(`tool choice upstream ${res.status}`);
-        return { tools: [], usage: null };
-      }
-      const payload = await res.json();
+      const chosen = await this.model.chooseTools(
+        text,
+        CHOICE_SYSTEM,
+        chatToolSpecs(),
+        AbortSignal.timeout(CHOICE_TIMEOUT_MS),
+      );
       return {
-        tools: chosenToolsFromCompletion(payload, text),
-        usage: readModelUsage(payload),
+        tools: chosenToolsFromMessage({ tool_calls: chosen.toolCalls }, text),
+        usage: chosen.usage,
       };
     } catch (err) {
       this.logger.warn(

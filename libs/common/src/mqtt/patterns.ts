@@ -160,6 +160,7 @@ export const MQTT_PATTERNS = {
   WIKI_AGENTS_OCR: 'wiki.agents.ocr',
   WIKI_AGENTS_OCR_TASK_CREATE: 'wiki.agents.ocr.task.create',
   WIKI_AGENTS_OCR_TASK_FIND: 'wiki.agents.ocr.task.find',
+  WIKI_AGENTS_ASR: 'wiki.agents.asr',
   WIKI_NOTIFY_LIST: 'wiki.notify.list',
   WIKI_NOTIFY_UNREAD_COUNT: 'wiki.notify.unreadCount',
   WIKI_NOTIFY_FIND_ONE: 'wiki.notify.findOne',
@@ -227,6 +228,8 @@ export const MQTT_PATTERNS = {
   /** 异步 OCR：立即返回任务号 */
   AGENTS_OCR_TASK_CREATE: 'agents.ocr.task.create',
   AGENTS_OCR_TASK_FIND: 'agents.ocr.task.find',
+  /** 整段语音识别 */
+  AGENTS_ASR: 'agents.asr',
   /** 内部：docs 保存后索引文档（不注册网关） */
   AGENTS_RAG_INDEX: 'agents.rag.index',
   /** 内部：docs 删除后清索引（不注册网关） */

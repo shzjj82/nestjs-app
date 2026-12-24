@@ -17,6 +17,7 @@ import { SharesModule } from './modules/shares/shares.module';
 import { TodosModule } from './modules/todos/todos.module';
 import { UploadModule } from './modules/upload/upload.module';
 import { UsageModule } from './modules/usage/usage.module';
+import { SpeechModule } from './modules/speech/speech.module';
 import { VisionModule } from './modules/vision/vision.module';
 
 @Module({
@@ -36,6 +37,7 @@ import { VisionModule } from './modules/vision/vision.module';
     RagModule,
     VisionModule,
     OcrModule,
+    SpeechModule,
     InboxModule,
     ApiDocsModule.forService({
       service: 'wiki',

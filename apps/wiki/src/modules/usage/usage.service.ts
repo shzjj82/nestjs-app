@@ -12,7 +12,7 @@ import { parseUsagePeriod, usageWindow, type UsagePeriod } from './usage-period'
 import { sumStorage, sumTokenUsage } from './usage-query';
 
 const FILE_LIMIT = 500;
-const SOURCES = new Set(['chat', 'ocr', 'vision']);
+const SOURCES = new Set(['chat', 'ocr', 'vision', 'asr']);
 
 @Injectable()
 export class UsageService implements OnModuleInit {

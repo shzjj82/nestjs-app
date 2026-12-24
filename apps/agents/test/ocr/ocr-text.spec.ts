@@ -1,6 +1,7 @@
 import { editorJsImages } from '../../src/modules/rag/text/editorjs-text';
-import { textFromOcrMessage } from '../../src/modules/ocr/ocr-client';
-import { ocrCacheKey, ocrFormatOf, unwrapOcrMarkdown } from '../../src/modules/ocr/ocr-format';
+import { textFromOcrMessage, textFromOcrPages } from '../../src/modules/ocr/ocr-client';
+import { ocrCacheKey, ocrFormatOf, stripOcrMarkup, unwrapOcrMarkdown } from '../../src/modules/ocr/ocr-format';
+import { deepseekToolsUrl } from '../../src/ai/env';
 
 describe('editorJsImages', () => {
   it('collects image blocks and image attachments once', () => {
@@ -48,3 +49,25 @@ describe('textFromOcrMessage', () => {
     expect(textFromOcrMessage(null)).toBe('');
   });
 });
+
+describe('DeepSeek OCR text', () => {
+  it('strips layout marks and joins pages', () => {
+    expect(stripOcrMarkup('<｜ref｜>标题<｜/ref｜><｜box｜>[[1, 2, 3, 4]]<｜/box｜>')).toBe('标题');
+    expect(
+      textFromOcrPages([
+        { text: '<｜ref｜>第一页<｜/ref｜>' },
+        { text: '第二页' },
+      ]),
+    ).toBe('第一页\n\n第二页');
+  });
+
+  it('builds the tools url from a chat base with or without /v1', () => {
+    expect(deepseekToolsUrl('ocr', 'https://api.deepseek.com/v1')).toBe(
+      'https://api.deepseek.com/v1/tools/ocr',
+    );
+    expect(deepseekToolsUrl('asr', 'https://api.deepseek.com')).toBe(
+      'https://api.deepseek.com/v1/tools/asr',
+    );
+  });
+});
+
