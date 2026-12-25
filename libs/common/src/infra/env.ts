@@ -121,6 +121,12 @@ export function uploadMaxBytes(): number {
   return Number.isFinite(raw) && raw > 0 ? raw : 15 * 1024 * 1024;
 }
 
+/** HTTP JSON / urlencoded 上限，默认与上传上限一致，避免文档保存超过 Express 默认 100kb */
+export function httpJsonLimitBytes(): number {
+  const raw = Number(process.env.HTTP_JSON_LIMIT_BYTES ?? uploadMaxBytes());
+  return Number.isFinite(raw) && raw > 0 ? raw : uploadMaxBytes();
+}
+
 export type UploadDriver = 'minio' | 'oss' | 'cos';
 
 export function uploadDriver(): UploadDriver {

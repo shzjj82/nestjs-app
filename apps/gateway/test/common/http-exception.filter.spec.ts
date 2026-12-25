@@ -60,4 +60,20 @@ describe('HttpExceptionFilter business codes', () => {
       data: null,
     });
   });
+
+  it('maps request entity too large to 413', () => {
+    const err = Object.assign(new Error('request entity too large'), {
+      status: 413,
+      statusCode: 413,
+      type: 'entity.too.large',
+    });
+    const res = run(err);
+    expect(res.statusCode).toBe(413);
+    expect(res.body).toEqual({
+      success: false,
+      code: 413,
+      message: '请求内容过大',
+      data: null,
+    });
+  });
 });

@@ -56,6 +56,13 @@ export class HttpExceptionFilter implements ExceptionFilter {
     }
 
     if (exception instanceof Error) {
+      if (isPayloadTooLarge(exception)) {
+        return {
+          status: HttpStatus.PAYLOAD_TOO_LARGE,
+          code: HttpStatus.PAYLOAD_TOO_LARGE,
+          message: '请求内容过大',
+        };
+      }
       return {
         status: HttpStatus.INTERNAL_SERVER_ERROR,
         code: HttpStatus.INTERNAL_SERVER_ERROR,
@@ -82,6 +89,20 @@ export class HttpExceptionFilter implements ExceptionFilter {
     }
     return fallback;
   }
+}
+
+function isPayloadTooLarge(exception: Error): boolean {
+  const rec = exception as Error & {
+    status?: number;
+    statusCode?: number;
+    type?: string;
+  };
+  return (
+    rec.type === 'entity.too.large' ||
+    rec.status === 413 ||
+    rec.statusCode === 413 ||
+    exception.message === 'request entity too large'
+  );
 }
 
 function textOf(value: unknown): string {

@@ -12,6 +12,7 @@ export * from './editor/document-tags';
 export * from './editor/document-page-link';
 export * from './editor/list-scope';
 export * from './editor/post';
+export * from './http/body-limit';
 export * from './http/response';
 export * from './infra/database';
 export * from './infra/env';
