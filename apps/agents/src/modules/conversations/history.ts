@@ -1,6 +1,25 @@
-import type { NormalizedMessage } from '../chat/messages';
+import type { AgentChatRole } from '@app/common';
+import {
+  CHAT_HISTORY_LIMIT,
+  sanitizeChatHistory,
+  type NormalizedMessage,
+} from '../chat/messages';
 
-export const CONVERSATION_HISTORY_LIMIT = 24;
+export const CONVERSATION_HISTORY_LIMIT = CHAT_HISTORY_LIMIT;
+
+export function compareConversationMessages(
+  left: { createdAt: Date; role: AgentChatRole; id: string },
+  right: { createdAt: Date; role: AgentChatRole; id: string },
+): number {
+  const byTime = left.createdAt.getTime() - right.createdAt.getTime();
+  if (byTime) {
+    return byTime;
+  }
+  if (left.role !== right.role) {
+    return left.role === 'user' ? -1 : 1;
+  }
+  return left.id.localeCompare(right.id);
+}
 
 /**
  * 有库历史时只把本轮最后一条 user 接在后面，避免客户端复述整段造成重复；
@@ -11,14 +30,14 @@ export function mergeConversationHistory(
   incoming: NormalizedMessage[],
 ): NormalizedMessage[] {
   if (!incoming.length) {
-    return history.slice(-CONVERSATION_HISTORY_LIMIT);
+    return sanitizeChatHistory(history);
   }
   if (!history.length) {
-    return incoming.slice(-CONVERSATION_HISTORY_LIMIT);
+    return sanitizeChatHistory(incoming);
   }
   const lastUser = [...incoming].reverse().find((item) => item.role === 'user');
   if (!lastUser) {
-    return history.slice(-CONVERSATION_HISTORY_LIMIT);
+    return sanitizeChatHistory(history);
   }
-  return [...history, lastUser].slice(-CONVERSATION_HISTORY_LIMIT);
+  return sanitizeChatHistory([...history, lastUser]);
 }

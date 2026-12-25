@@ -9,9 +9,11 @@ export { todoListAppendix, webResultsAppendix, type WebHit } from './appendix';
 export { applyRagPolicy, ragContextAppendix, sourceKindLabel, sourcePlace, type RagPolicy } from './rag-policy';
 export {
   buildHistoryMessages,
+  CHAT_HISTORY_LIMIT,
   contextAppendix,
   describeAttachments,
   normalizeMessages,
+  sanitizeChatHistory,
   type ChatContent,
   type NormalizedMessage,
   type UpstreamMessage,

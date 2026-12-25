@@ -13,6 +13,7 @@ import {
   describeAttachments,
   normalizeMessages,
   RAG_HIT_SCORE,
+  sanitizeChatHistory,
   webResultsAppendix,
 } from '../../src/modules/chat/messages';
 
@@ -36,6 +37,47 @@ describe('normalizeMessages', () => {
         { role: 'assistant', content: '   ' },
       ]),
     ).toEqual([{ role: 'user', content: 'hello' }]);
+  });
+});
+
+describe('sanitizeChatHistory', () => {
+  it('drops a leading assistant and keeps the last user turn', () => {
+    expect(
+      sanitizeChatHistory([
+        { role: 'assistant', content: '旧回复' },
+        { role: 'user', content: '上一问' },
+        { role: 'assistant', content: '上一答' },
+        { role: 'user', content: '现在问' },
+      ]),
+    ).toEqual([
+      { role: 'user', content: '上一问' },
+      { role: 'assistant', content: '上一答' },
+      { role: 'user', content: '现在问' },
+    ]);
+  });
+
+  it('does not start with assistant after trimming to 24 messages', () => {
+    const history = Array.from({ length: 24 }, (_, i) => ({
+      role: (i % 2 === 0 ? 'user' : 'assistant') as const,
+      content: `m${i}`,
+    }));
+    const sanitized = sanitizeChatHistory([
+      ...history,
+      { role: 'user', content: '新问题' },
+    ]);
+    expect(sanitized[0]?.role).toBe('user');
+    expect(sanitized.at(-1)).toEqual({ role: 'user', content: '新问题' });
+    expect(sanitized.length).toBeLessThanOrEqual(24);
+  });
+
+  it('merges consecutive user turns and drops empty assistant placeholders', () => {
+    expect(
+      sanitizeChatHistory([
+        { role: 'user', content: '第一问' },
+        { role: 'assistant', content: '' },
+        { role: 'user', content: '第二问' },
+      ]),
+    ).toEqual([{ role: 'user', content: '第一问\n\n第二问' }]);
   });
 });
 

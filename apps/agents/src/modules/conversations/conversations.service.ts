@@ -15,9 +15,9 @@ import { requireBizCode } from '../../support/biz-code';
 import { asRecord, optionalString, requiredString, rpcFail } from '@app/common';
 import { ConversationMessageEntity } from './entity/message.entity';
 import { ConversationEntity } from './entity/conversation.entity';
-import type { NormalizedMessage } from '../chat/messages';
+import { sanitizeChatHistory, type NormalizedMessage } from '../chat/messages';
 import {
-  CONVERSATION_HISTORY_LIMIT,
+  compareConversationMessages,
   mergeConversationHistory,
 } from './history';
 
@@ -54,11 +54,14 @@ export class ConversationsService {
     const row = await this.requireOwned(id, bizCode, userId);
     const messages = await this.messages.find({
       where: { conversationId: row.id },
-      order: { createdAt: 'ASC' },
     });
     return {
       ...this.toInfo(row),
-      messages: messages.map((item) => this.toMessage(item)),
+      messages: messages
+        .slice()
+        .sort(compareConversationMessages)
+        .filter((item) => item.content.trim())
+        .map((item) => this.toMessage(item)),
     };
   }
 
@@ -102,13 +105,16 @@ export class ConversationsService {
   async loadHistory(conversationId: string): Promise<NormalizedMessage[]> {
     const rows = await this.messages.find({
       where: { conversationId },
-      order: { createdAt: 'DESC' },
-      take: CONVERSATION_HISTORY_LIMIT,
     });
-    return rows.reverse().map((row) => ({
-      role: row.role,
-      content: row.content,
-    }));
+    return sanitizeChatHistory(
+      rows
+        .slice()
+        .sort(compareConversationMessages)
+        .map((row) => ({
+          role: row.role,
+          content: row.content,
+        })),
+    );
   }
 
   mergeHistory(
@@ -123,7 +129,7 @@ export class ConversationsService {
     conversation: ConversationEntity;
     userContent: string;
     attachments?: AgentChatAttachment[];
-  }): Promise<{ assistantMessageId: string }> {
+  }): Promise<{ assistantMessageId: string; userMessageId: string }> {
     const { conversation } = input;
     const isFirst = !(await this.messages.exist({
       where: { conversationId: conversation.id },
@@ -151,7 +157,26 @@ export class ConversationsService {
     }
     conversation.updatedAt = new Date();
     await this.conversations.save(conversation);
-    return { assistantMessageId: assistant.id };
+    return { assistantMessageId: assistant.id, userMessageId: user.id };
+  }
+
+  async discardEmptyTurn(turn: {
+    assistantMessageId: string;
+    userMessageId: string;
+  }): Promise<void> {
+    const assistant = await this.messages.findOne({
+      where: { id: turn.assistantMessageId },
+    });
+    if (!assistant || assistant.content.trim()) {
+      return;
+    }
+    await this.messages.remove(assistant);
+    const user = await this.messages.findOne({
+      where: { id: turn.userMessageId },
+    });
+    if (user) {
+      await this.messages.remove(user);
+    }
   }
 
   /** 把已经生成的回复写回占位消息。sources 不传则保留原来的引用。 */

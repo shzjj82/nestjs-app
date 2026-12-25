@@ -11,23 +11,50 @@ export type UpstreamMessage = {
 
 export type NormalizedMessage = { role: AgentChatRole; content: string };
 
+export const CHAT_HISTORY_LIMIT = 24;
+
 export function normalizeMessages(messages: unknown[]): NormalizedMessage[] {
-  return messages
-    .filter(
-      (item): item is { role: AgentChatRole; content: unknown } =>
-        Boolean(item) &&
-        typeof item === 'object' &&
-        ((item as { role?: unknown }).role === 'user' ||
-          (item as { role?: unknown }).role === 'assistant'),
-    )
-    .map((item) => ({
-      role: item.role,
-      content: String(item.content ?? '')
-        .trim()
-        .slice(0, 8000),
-    }))
-    .filter((item) => item.content)
-    .slice(-24);
+  return sanitizeChatHistory(
+    messages
+      .filter(
+        (item): item is { role: AgentChatRole; content: unknown } =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          ((item as { role?: unknown }).role === 'user' ||
+            (item as { role?: unknown }).role === 'assistant'),
+      )
+      .map((item) => ({
+        role: item.role,
+        content: String(item.content ?? ''),
+      })),
+  );
+}
+
+export function sanitizeChatHistory(
+  messages: NormalizedMessage[],
+  limit = CHAT_HISTORY_LIMIT,
+): NormalizedMessage[] {
+  const cleaned: NormalizedMessage[] = [];
+  for (const item of messages) {
+    const content = item.content.trim().slice(0, 8000);
+    if (!content) {
+      continue;
+    }
+    const last = cleaned[cleaned.length - 1];
+    if (last && last.role === item.role) {
+      last.content = `${last.content}\n\n${content}`.slice(0, 8000);
+      continue;
+    }
+    cleaned.push({ role: item.role, content });
+  }
+  let history = cleaned;
+  if (history.length > limit) {
+    history = history.slice(-limit);
+  }
+  while (history.length && history[0]?.role !== 'user') {
+    history = history.slice(1);
+  }
+  return history;
 }
 
 export function describeAttachments(attachments: AgentChatAttachment[]): {

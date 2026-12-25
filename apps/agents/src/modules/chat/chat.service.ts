@@ -13,7 +13,7 @@ import { aiConfigured, aiModel, aiTimeoutMs } from '../../ai/env';
 import { parseChatInput } from './input';
 import { PromptsService } from '../prompts/prompts.service';
 import { ChatToolChooser } from './tool-choice';
-import { type NormalizedMessage } from './messages';
+import { sanitizeChatHistory, type NormalizedMessage } from './messages';
 import { prepareTurn } from './material';
 import { callModel, isUpstreamError, iterateUpstream } from './model';
 import { ConversationsService } from '../conversations/conversations.service';
@@ -122,7 +122,20 @@ export class ChatService {
       payload,
     );
     yield { conversationId: session.conversation.id };
-    const [turn, prepared] = await Promise.all([turnPromise, preparedPromise]);
+    let turn: { assistantMessageId: string; userMessageId: string };
+    let prepared: Awaited<typeof preparedPromise>;
+    try {
+      [turn, prepared] = await Promise.all([turnPromise, preparedPromise]);
+    } catch (err) {
+      const started = await turnPromise.then(
+        (value) => value,
+        () => null,
+      );
+      if (started) {
+        await this.conversations.discardEmptyTurn(started);
+      }
+      throw err;
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), aiTimeoutMs());
     let reply = '';
@@ -131,6 +144,9 @@ export class ChatService {
     let lastAt = 0;
     const flush = (force: boolean, withSources: boolean) => {
       const content = reply.slice(0, 12000);
+      if (!content) {
+        return;
+      }
       const now = Date.now();
       if (!force && (content === lastQueued || now - lastAt < 400)) {
         return;
@@ -193,8 +209,12 @@ export class ChatService {
       }
       throw err;
     } finally {
-      flush(true, false);
-      await writeChain;
+      if (reply) {
+        flush(true, false);
+        await writeChain;
+      } else {
+        await this.conversations.discardEmptyTurn(turn);
+      }
       clearTimeout(timer);
     }
   }
@@ -219,7 +239,12 @@ export class ChatService {
       accountId: actor.accountId,
     });
     const history = await this.conversations.loadHistory(conversation.id);
-    const messages = this.conversations.mergeHistory(history, input.messages);
+    const messages = sanitizeChatHistory(
+      this.conversations.mergeHistory(history, input.messages),
+    );
+    if (!messages.length || messages[messages.length - 1]?.role !== 'user') {
+      rpcFail(400, '请先写一条问题');
+    }
     return { conversation, messages, actor };
   }
 
