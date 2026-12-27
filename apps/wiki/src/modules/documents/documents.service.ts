@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { CategoriesService } from '../categories/categories.service';
-import { rpcFail } from '@app/common';
+import { isUuid, rpcFail } from '@app/common';
 import { resolveDocKind, type DocKind } from '@app/common';
 import {
   loadDocumentList,
@@ -256,6 +256,9 @@ export class DocumentsService {
   }
 
   async findById(id: string): Promise<DocPost | null> {
+    if (!isUuid(id)) {
+      rpcFail(400, 'id 无效');
+    }
     const row = await this.posts.findOne({ where: { id } });
     return row ? this.toPost(row) : null;
   }
@@ -278,6 +281,9 @@ export class DocumentsService {
    * 只走祖先链那一条 SQL，不把祖先展开成列表项。
    */
   async effectiveScope(postId: string) {
+    if (!isUuid(postId)) {
+      rpcFail(400, 'docId 无效');
+    }
     const row = await this.posts.findOne({ where: { id: postId } });
     if (!row) {
       return { visibility: 'private' as const, authorId: null, teamId: null };
@@ -313,8 +319,8 @@ export class DocumentsService {
     });
   }
 
-  create(input: WriteInput) {
-    return this.writes.create(input);
+  create(input: WriteInput, writableTeamIds?: readonly string[]) {
+    return this.writes.create(input, writableTeamIds);
   }
 
   update(id: string, input: WriteInput, writableTeamIds?: readonly string[]) {

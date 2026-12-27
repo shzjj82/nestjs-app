@@ -1,11 +1,12 @@
 import { randomUUID } from 'crypto';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import {
   ANCESTOR_CHAIN_SQL,
   appendPageLinkBlock,
   privateAncestorBlocks,
   rpcFail,
   stripPageLinkBlock,
+  type AncestorNode,
   type DocKind,
   type DocPost,
   type DocVisibility,
@@ -35,6 +36,34 @@ export class DocumentTree {
       kids.map((kid) => this.collectSubtree(kid.id)),
     );
     return [rootId, ...nested.flat()];
+  }
+
+  /** 页面所在的团队：自己写了就用自己的，否则取最近一个有团队的祖先。 */
+  async effectiveTeamId(
+    post: Pick<DocPost, 'id' | 'teamId'>,
+  ): Promise<string | null> {
+    if (post.teamId) {
+      return post.teamId;
+    }
+    const chain = await this.ancestorChain(post.id);
+    return chain.find((node) => node.teamId)?.teamId ?? null;
+  }
+
+  /** 子页面跟着换团队。同时更新时间，让正开着这些页面的编辑器先取最新版再保存。 */
+  async assignTeam(ids: string[], teamId: string | null) {
+    if (!ids.length) {
+      return;
+    }
+    await this.posts.update(
+      { id: In(ids) },
+      { teamId, updatedAt: () => 'CURRENT_TIMESTAMP' },
+    );
+  }
+
+  /** 这些页面里有没有别人写的。没有作者的旧文不算。 */
+  async hasOtherAuthor(ids: string[], actorId: string): Promise<boolean> {
+    const rows = await this.posts.find({ where: { id: In(ids) } });
+    return rows.some((row) => row.authorId && row.authorId !== actorId);
   }
 
   async appendPageLink(
@@ -145,7 +174,7 @@ export class DocumentTree {
     return Number(raw?.n ?? -1) + 1;
   }
 
-  ancestorChain(postId: string) {
+  ancestorChain(postId: string): Promise<AncestorNode[]> {
     return this.posts.query(ANCESTOR_CHAIN_SQL, [postId]);
   }
 

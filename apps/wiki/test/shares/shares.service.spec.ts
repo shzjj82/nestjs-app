@@ -207,14 +207,83 @@ describe('wiki shares', () => {
       id: pageId,
     }));
     const listChildPosts = jest.fn(async () => [] as DocPost[]);
+    const listTodos = jest.fn(async (_payload: Record<string, unknown>) => ({
+      items: [] as unknown[],
+      total: 0,
+    }));
     const service = new SharesService(
       repo as never,
       favorites as never,
       { findById } as never,
       { listChildPosts } as never,
+      { list: listTodos } as never,
     );
-    return { repo, favorites, findById, listChildPosts, service };
+    return { repo, favorites, findById, listChildPosts, listTodos, service };
   }
+
+  describe('synced todos', () => {
+    const todoBody = {
+      blocks: [
+        { type: 'todo', data: { notify: true, listId: 'list-1', ids: ['t2', 't1'] } },
+      ],
+    };
+    const todo = (id: string, listId = 'list-1') => ({
+      id,
+      title: `任务 ${id}`,
+      status: 'in_progress',
+      content: null,
+      dueAt: '2026-12-31T23:59:59.000Z',
+      startsAt: '2026-12-20',
+      data: { listId, pageId: PAGE },
+    });
+
+    it('freezes the sharer todos into the block, in block order', async () => {
+      const { service, repo, findById, listTodos } = setup();
+      findById.mockImplementation((_payload, pageId) => ({
+        ...post,
+        id: pageId,
+        body: todoBody as never,
+      }));
+      const all = [todo('t1'), todo('t2'), todo('t3'), todo('x', 'other-list')];
+      listTodos.mockImplementation(async (payload) => ({
+        items: payload.page === 1 ? all.slice(0, 2) : all.slice(2),
+        total: all.length,
+      }));
+      await service.create(share(OWNER, { pageId: PAGE }));
+      const block = (repo.rows[0].body as typeof todoBody).blocks[0];
+      const items = (block.data as unknown as { items: { id: string }[] }).items;
+      expect(items.map((item) => item.id)).toEqual(['t2', 't1', 't3']);
+      expect(items[0]).toEqual({
+        id: 't2',
+        remoteId: 't2',
+        text: '任务 t2',
+        status: 'in_progress',
+        start: '2026-12-20',
+        end: '2026-12-31',
+      });
+      expect(listTodos).toHaveBeenCalledTimes(2);
+      const session = listTodos.mock.calls[0][0]._session;
+      expect((session as { accountId: string }).accountId).toBe(OWNER);
+    });
+
+    it('still shares the page when the todo service is down', async () => {
+      const { service, repo, findById, listTodos } = setup();
+      findById.mockImplementation((_payload, pageId) => ({
+        ...post,
+        id: pageId,
+        body: todoBody as never,
+      }));
+      listTodos.mockRejectedValue(new Error('notify down'));
+      await service.create(share(OWNER, { pageId: PAGE }));
+      expect(repo.rows[0].body).toEqual(todoBody);
+    });
+
+    it('does not ask for todos when the page has none', async () => {
+      const { service, listTodos } = setup();
+      await service.create(share(OWNER, { pageId: PAGE }));
+      expect(listTodos).not.toHaveBeenCalled();
+    });
+  });
 
   it('snapshots the readable page and keeps the editor token', async () => {
     const { service, findById, repo } = setup();

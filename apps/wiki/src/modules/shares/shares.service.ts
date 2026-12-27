@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { RpcException } from '@nestjs/microservices';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomBytes } from 'crypto';
@@ -8,6 +8,8 @@ import { resolveAppCode } from '@app/common';
 import type { DocPost, EditorJsDocument } from '@app/common';
 import { DocumentsService } from '../documents/documents.service';
 import { WorkspaceRead } from '../documents/workspace-read';
+import { TodosService } from '../todos/todos.service';
+import { fillTodoBlocks, hasSyncedTodos } from './share-todos';
 import { WikiShareEntity } from './entity/wiki-share.entity';
 import { WikiShareFavoriteEntity } from './entity/wiki-share-favorite.entity';
 
@@ -18,6 +20,9 @@ const SHARE_TREE_LIMIT = 16;
 const DAY_SECONDS = 24 * 60 * 60;
 const MIN_DAYS = 1;
 const MAX_DAYS = 366;
+/** 一篇页面最多带 20 页、每页 100 条待办，和编辑器读取的上限一致。 */
+const TODO_PAGE_SIZE = 100;
+const TODO_MAX_PAGES = 20;
 /** 编辑器创建只接受这三档，没有永久。 */
 const CREATE_DAYS = new Set([1, 7, 30]);
 const SHANGHAI = 'Asia/Shanghai';
@@ -41,6 +46,8 @@ const UNAVAILABLE = {
 
 @Injectable()
 export class SharesService {
+  private readonly logger = new Logger(SharesService.name);
+
   constructor(
     @InjectRepository(WikiShareEntity)
     private readonly shares: Repository<WikiShareEntity>,
@@ -48,6 +55,7 @@ export class SharesService {
     private readonly favorites: Repository<WikiShareFavoriteEntity>,
     private readonly workspace: WorkspaceRead,
     private readonly posts: DocumentsService,
+    private readonly todos: TodosService,
   ) {}
 
   async create(payload: Record<string, unknown>) {
@@ -289,9 +297,57 @@ export class SharesService {
     return {
       id: post.id,
       title: post.title.slice(0, 200),
-      body: freezeBody(post.body),
+      body: await this.snapshotBody(payload, post),
       children,
     };
+  }
+
+  /**
+   * 正文里的待办只存了 id，公开页读不到，所以把内容一起冻结进快照。
+   * 只取分享人自己能看到的待办。待办服务不可用时照常分享，公开页会说明没有带上。
+   */
+  private async snapshotBody(
+    payload: Record<string, unknown>,
+    post: DocPost,
+  ): Promise<EditorJsDocument> {
+    const body = freezeBody(post.body);
+    if (!hasSyncedTodos(body)) {
+      return body;
+    }
+    try {
+      return fillTodoBlocks(body, await this.pageTodos(payload, post.id));
+    } catch (err) {
+      this.logger.warn(
+        `分享快照没有带上待办 page=${post.id}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return body;
+    }
+  }
+
+  private async pageTodos(
+    payload: Record<string, unknown>,
+    pageId: string,
+  ): Promise<unknown[]> {
+    const items: unknown[] = [];
+    for (let page = 1; page <= TODO_MAX_PAGES; page += 1) {
+      const result = asRecord(
+        await this.todos.list({
+          _session: payload._session,
+          pageId,
+          status: 'pending,in_progress,done,cancelled',
+          page,
+          pageSize: TODO_PAGE_SIZE,
+        }),
+      );
+      const rows = Array.isArray(result.items)
+        ? (result.items as unknown[])
+        : [];
+      items.push(...rows);
+      if (!rows.length || items.length >= Number(result.total ?? 0)) {
+        break;
+      }
+    }
+    return items;
   }
 
   /** 别人的有效分享才能收藏。作者、分享人或创建者都算自己的数据。 */

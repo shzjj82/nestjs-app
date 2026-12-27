@@ -1,5 +1,11 @@
 import { randomUUID } from 'crypto';
-import { DataSource, Repository } from 'typeorm';
+import {
+  And,
+  DataSource,
+  LessThan,
+  MoreThanOrEqual,
+  Repository,
+} from 'typeorm';
 import { CategoriesService } from '../categories/categories.service';
 import {
   bodyHasBlocks,
@@ -33,7 +39,12 @@ export type WriteInput = {
   visibility?: DocVisibility;
   authorId?: string | null;
   teamId?: string | null;
+  /** 这次修改依据的版本，即读到的 updatedAt。不传就不检查，兼容旧客户端。 */
+  baseUpdatedAt?: Date;
 };
+
+/** 依据的版本已经不是最新。HTTP 409，编辑器据此取最新内容合并后重试。 */
+export const VERSION_CONFLICT = 'VERSION_CONFLICT';
 
 type DocWriteHost = {
   posts: Repository<DocumentEntity>;
@@ -51,13 +62,20 @@ type DocWriteHost = {
 export class DocumentWrite {
   constructor(private readonly host: DocWriteHost) {}
 
-  async create(input: WriteInput): Promise<DocPost> {
+  /** 传了 writableTeamIds 就检查父页面能不能改；服务密钥路径不传。 */
+  async create(
+    input: WriteInput,
+    writableTeamIds?: readonly string[],
+  ): Promise<DocPost> {
     const appCode = input.appCode;
     const docKind = resolveDocKind(input.kind);
     const parentId = await this.host.tree.resolveParent(
       appCode,
       input.parentId,
     );
+    const parentTeamId = parentId
+      ? await this.parentTeam(parentId, input.authorId, writableTeamIds)
+      : null;
     const visibility = this.host.tree.resolveVisibility(
       parentId,
       input.visibility,
@@ -112,7 +130,7 @@ export class DocumentWrite {
         bodyFormat: 'editorjs',
         body: input.body as unknown as Record<string, unknown>,
         authorId: input.authorId ?? null,
-        teamId: input.teamId ?? null,
+        teamId: parentTeamId ?? input.teamId ?? null,
         visibility,
         publishedAt: visibility === 'public' ? now : null,
       }),
@@ -138,6 +156,12 @@ export class DocumentWrite {
       input.authorId ?? undefined,
       writableTeamIds,
     );
+    if (
+      input.baseUpdatedAt &&
+      input.baseUpdatedAt.getTime() !== new Date(existing.updatedAt).getTime()
+    ) {
+      rpcFail(409, VERSION_CONFLICT, VERSION_CONFLICT);
+    }
     // 旧文无作者时，首次由当前用户认领
     if (!existing.authorId && input.authorId) {
       existing.authorId = input.authorId;
@@ -151,9 +175,20 @@ export class DocumentWrite {
         rpcFail(400, 'INVALID_PARENT');
       }
     }
+    const parentTeamId = parentId
+      ? await this.parentTeam(
+          parentId,
+          input.authorId,
+          // 没换父页面时不查父页面权限，作者始终能保存自己的文章
+          parentId === existing.parentId ? undefined : writableTeamIds,
+        )
+      : null;
+    const teamId =
+      parentTeamId ??
+      (input.teamId !== undefined ? input.teamId : existing.teamId);
     const visibility = this.host.tree.resolveVisibility(
       parentId,
-      input.visibility ?? existing.visibility,
+      input.visibility ?? (await this.keptVisibility(existing, parentId)),
     );
     if (!bodyHasBlocks(input.body) && bodyHasBlocks(existing.body)) {
       rpcFail(400, 'EMPTY_BODY');
@@ -194,8 +229,11 @@ export class DocumentWrite {
       appCode,
       resolvedType,
     );
-    await this.host.posts.update(
-      { id },
+    const result = await this.host.posts.update(
+      // 检查和写入是同一条 SQL，两个人同时保存也只有一个能成功
+      input.baseUpdatedAt
+        ? { id, updatedAt: sameVersion(input.baseUpdatedAt) }
+        : { id },
       {
         slug: await this.host.tree.uniqueSlug(
           appCode,
@@ -216,13 +254,62 @@ export class DocumentWrite {
         props: props as never,
         body: input.body as never,
         authorId: existing.authorId ?? input.authorId ?? null,
-        ...(input.teamId !== undefined ? { teamId: input.teamId } : {}),
+        teamId,
         visibility,
         publishedAt,
         updatedAt: () => 'CURRENT_TIMESTAMP',
       },
     );
-    return this.host.findById(id);
+    const updated = await this.host.findById(id);
+    if (updated && input.baseUpdatedAt && result.affected === 0) {
+      rpcFail(409, VERSION_CONFLICT, VERSION_CONFLICT);
+    }
+    if (updated && teamId !== existing.teamId) {
+      const ids = await this.host.tree.collectSubtree(id);
+      await this.host.tree.assignTeam(
+        ids.filter((item) => item !== id),
+        teamId,
+      );
+    }
+    return updated;
+  }
+
+  /** 子页面跟父页面同一个团队。 */
+  private async parentTeam(
+    parentId: string,
+    actorId: string | null | undefined,
+    writableTeamIds?: readonly string[],
+  ): Promise<string | null> {
+    const parent = await this.host.findById(parentId);
+    if (!parent) {
+      rpcFail(400, 'INVALID_PARENT');
+    }
+    if (writableTeamIds) {
+      await this.host.assertCanWrite(
+        parent,
+        actorId ?? undefined,
+        writableTeamIds,
+      );
+    }
+    return this.host.tree.effectiveTeamId(parent);
+  }
+
+  /**
+   * 没有指定可见范围时沿用原来的。
+   * 子页面一律存成 public，实际由祖先决定；移到根目录时要按祖先还原，不能把私有内容变成公开。
+   */
+  private async keptVisibility(
+    post: DocPost,
+    nextParentId: string | null,
+  ): Promise<DocVisibility> {
+    if (
+      post.parentId &&
+      !nextParentId &&
+      (await this.host.tree.hasPrivateAncestor(post.id))
+    ) {
+      return 'private';
+    }
+    return post.visibility;
   }
 
   async createLinkedChild(
@@ -294,16 +381,32 @@ export class DocumentWrite {
           newParent: resolvedParentId
             ? await this.host.findById(resolvedParentId)
             : null,
+          movedIds: [] as string[],
         };
       }
       const oldParentId = child.parentId;
+      const movedIds = await this.host.tree.collectSubtree(childId);
+      // 移到别的页面下就跟它同一个团队；移到根目录时留在原来的团队
+      const currentTeamId = await this.host.tree.effectiveTeamId(child);
+      const teamId = resolvedParentId
+        ? await this.parentTeam(resolvedParentId, actorId)
+        : currentTeamId;
+      if (
+        currentTeamId &&
+        !teamId &&
+        actorId &&
+        (await this.host.tree.hasOtherAuthor(movedIds, actorId))
+      ) {
+        // 移出团队后，别人写的页面会从操作者和团队眼前消失
+        rpcFail(403, 'FORBIDDEN');
+      }
+      const visibility: DocVisibility = resolvedParentId
+        ? 'public'
+        : await this.keptVisibility(child, null);
       if (oldParentId) {
         await this.host.tree.stripPageLink(oldParentId, childId);
       }
       const now = new Date();
-      const visibility: DocVisibility = resolvedParentId
-        ? 'public'
-        : child.visibility;
       let publishedAt = child.publishedAt ? new Date(child.publishedAt) : null;
       if (visibility === 'public') {
         if (!publishedAt) {
@@ -321,11 +424,18 @@ export class DocumentWrite {
             resolvedParentId,
             'article',
           ),
+          teamId,
           visibility,
           publishedAt,
           updatedAt: () => 'CURRENT_TIMESTAMP',
         },
       );
+      if (teamId !== currentTeamId) {
+        await this.host.tree.assignTeam(
+          movedIds.filter((item) => item !== childId),
+          teamId,
+        );
+      }
       const updatedChild = await this.host.findById(childId);
       if (!updatedChild) {
         rpcFail(404, 'NOT_FOUND');
@@ -341,6 +451,7 @@ export class DocumentWrite {
         child: updatedChild,
         oldParent: oldParentId ? await this.host.findById(oldParentId) : null,
         newParent,
+        movedIds,
       };
     });
   }
@@ -366,6 +477,11 @@ export class DocumentWrite {
       return ids;
     });
   }
+}
+
+/** 客户端拿到的时间只到毫秒，库里到微秒，所以按同一毫秒比较。 */
+function sameVersion(base: Date) {
+  return And(MoreThanOrEqual(base), LessThan(new Date(base.getTime() + 1)));
 }
 
 function isUuid(value?: string): value is string {

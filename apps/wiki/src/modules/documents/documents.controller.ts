@@ -1,7 +1,19 @@
 import { Controller, UseInterceptors } from '@nestjs/common';
 import { MessagePattern } from '@nestjs/microservices';
 import { ApiDoc, DocsHandleLogInterceptor, MQTT_PATTERNS, sharePattern, MQTT_GROUPS } from '@app/common';
-import { asRecord, optionalString, requiredString, rpcFail } from '@app/common';
+import {
+  asRecord,
+  assertDocBodySize,
+  assertMaxLength,
+  DOC_COVER_URL_MAX,
+  DOC_SLUG_MAX,
+  DOC_TITLE_MAX,
+  optionalString,
+  optionalUuid,
+  requiredString,
+  requireUuid,
+  rpcFail,
+} from '@app/common';
 import { resolveAppCode } from '@app/common';
 import { isDocKind } from '@app/common';
 import {
@@ -92,13 +104,13 @@ export class DocumentsController {
   @MessagePattern(sharePattern(MQTT_GROUPS.WIKI, MQTT_PATTERNS.WIKI_POST_EFFECTIVE_SCOPE))
   @ApiDoc({ name: '文档有效可见范围', description: '检索索引用：祖先私有时按祖先归属标记' })
   async effectiveScope(payload: Record<string, unknown>) {
-    return this.posts.effectiveScope(requiredString(payload.docId, 'docId'));
+    return this.posts.effectiveScope(requireUuid(payload.docId, 'docId'));
   }
 
   @MessagePattern(sharePattern(MQTT_GROUPS.WIKI, MQTT_PATTERNS.WIKI_POST_FIND_ID))
   @ApiDoc({ name: '按 ID 查看文档', description: '工作区按 id 读取，含祖先链' })
   async findId(payload: Record<string, unknown>) {
-    const post = await this.workspace.findById(payload, requiredString(payload.id, 'id'));
+    const post = await this.workspace.findById(payload, requireUuid(payload.id, 'id'));
     return {
       post,
       ancestors: await this.posts.listAncestors(post.id, true),
@@ -166,7 +178,10 @@ export class DocumentsController {
     const input = this.parseWrite(payload);
     const grants = await this.grants(payload);
     this.assertAssignableTeam(payload, input.teamId, grants.writable);
-    const post = await this.posts.create(input);
+    const post = await this.posts.create(
+      input,
+      sessionAccountId(payload) ? grants.writable : undefined,
+    );
     this.rag.index(post);
     void this.opLogs.writeFromPayload(payload, {
       action: 'document.create',
@@ -192,7 +207,7 @@ export class DocumentsController {
     const grants = await this.grants(payload);
     this.assertAssignableTeam(payload, input.teamId, grants.writable);
     const post = await this.posts.update(
-      requiredString(payload.id, 'id'),
+      requireUuid(payload.id, 'id'),
       input,
       grants.writable,
     );
@@ -220,7 +235,7 @@ export class DocumentsController {
   @MessagePattern(sharePattern(MQTT_GROUPS.WIKI, MQTT_PATTERNS.WIKI_POST_DELETE))
   @ApiDoc({ name: '删除文档', description: '删除文档及其子树，并级联清理关联 wiki 待办' })
   async remove(payload: Record<string, unknown>) {
-    const id = requiredString(payload.id, 'id');
+    const id = requireUuid(payload.id, 'id');
     const before = await this.requireInBiz(payload);
     const grants = await this.grants(payload);
     const deletedIds = await this.posts.remove(
@@ -255,7 +270,7 @@ export class DocumentsController {
     await this.requireInBiz(payload);
     const grants = await this.grants(payload);
     const result = await this.posts.createLinkedChild(
-      requiredString(payload.id, 'id'),
+      requireUuid(payload.id, 'id'),
       authorAccountId(payload),
       grants.writable,
     );
@@ -268,7 +283,7 @@ export class DocumentsController {
       resourceId: child.id,
       title: child.title,
       payload: {
-        parentId: requiredString(payload.id, 'id'),
+        parentId: requireUuid(payload.id, 'id'),
         slug: child.slug,
       },
     });
@@ -280,20 +295,26 @@ export class DocumentsController {
   async reparent(payload: Record<string, unknown>) {
     await this.requireInBiz(payload);
     const grants = await this.grants(payload);
-    const raw = payload.parentId;
-    const parentId = raw === undefined || raw === null ? null : String(raw);
-    const id = requiredString(payload.id, 'id');
-    const result = await this.posts.reparent(
+    const parentId = optionalUuid(payload.parentId, 'parentId') ?? null;
+    const id = requireUuid(payload.id, 'id');
+    const { movedIds, ...result } = await this.posts.reparent(
       id,
       parentId,
       authorAccountId(payload),
       grants.writable,
     );
+    // 团队和祖先变了，检索的可见范围也要跟着更新
+    for (const movedId of movedIds) {
+      const moved = await this.posts.findById(movedId);
+      if (moved) {
+        this.rag.index(moved);
+      }
+    }
     void this.opLogs.writeFromPayload(payload, {
       action: 'document.reparent',
       resourceType: 'document',
       resourceId: id,
-      title: (result as { child?: DocPost })?.child?.title ?? null,
+      title: result.child.title,
       payload: { parentId },
     });
     return result;
@@ -301,7 +322,7 @@ export class DocumentsController {
 
   /** 按 id 操作的文档必须属于当前业务，否则按不存在处理 */
   private async requireInBiz(payload: Record<string, unknown>) {
-    const post = await this.posts.findById(requiredString(payload.id, 'id'));
+    const post = await this.posts.findById(requireUuid(payload.id, 'id'));
     if (!post || post.appCode !== resolveAppCode(payload)) {
       rpcFail(404, 'NOT_FOUND');
     }
@@ -323,7 +344,9 @@ export class DocumentsController {
     const parentId =
       payload.parentId === 'null' || payload.parentId === null
         ? null
-        : optionalString(payload.parentId);
+        : payload.parentId === undefined
+          ? undefined
+          : requireUuid(payload.parentId, 'parentId');
     const { posts, total } = await this.posts.list({
       appCode,
       type: optionalString(payload.type),
@@ -360,39 +383,48 @@ export class DocumentsController {
     props?: Record<string, unknown>;
     tags?: string[];
     body: EditorJsDocument;
-    visibility: DocVisibility;
+    visibility?: DocVisibility;
     authorId?: string | null;
     teamId?: string | null;
+    baseUpdatedAt?: Date;
   } {
     const title = requiredString(payload.title, 'title');
+    assertMaxLength(title, DOC_TITLE_MAX, 'title');
     const body = payload.body;
     if (!isEditorJsDocument(body)) {
       rpcFail(400, 'INVALID_BODY');
     }
+    assertDocBodySize(body);
+    const slug = optionalString(payload.slug);
+    if (slug) {
+      assertMaxLength(slug, DOC_SLUG_MAX, 'slug');
+    }
+    const coverUrl = optionalString(payload.coverUrl) ?? '';
+    assertMaxLength(coverUrl, DOC_COVER_URL_MAX, 'coverUrl');
     const kind =
       typeof payload.kind === 'string' && isDocKind(payload.kind) ? payload.kind : undefined;
     return {
       appCode: resolveAppCode(payload),
       id: optionalString(payload.id),
       title,
-      slug: optionalString(payload.slug),
+      slug,
       type: optionalString(payload.type) ?? '',
       kind,
-      parentId:
-        payload.parentId === undefined
-          ? undefined
-          : payload.parentId === null
-            ? null
-            : String(payload.parentId),
+      parentId: optionalUuid(payload.parentId, 'parentId'),
       treeSort: typeof payload.treeSort === 'number' ? payload.treeSort : undefined,
       summary: optionalString(payload.summary) ?? '',
-      coverUrl: optionalString(payload.coverUrl) ?? '',
+      coverUrl,
       props: asRecord(payload.props),
       tags: payload.tags === undefined ? undefined : normalizeTags(payload.tags),
       body,
-      visibility: parseVisibility(payload.visibility, 'private'),
+      // 没传就留空：新建时默认私有，更新时保持原样
+      visibility:
+        payload.visibility === undefined
+          ? undefined
+          : parseVisibility(payload.visibility, 'private'),
       authorId: authorAccountId(payload),
       teamId: parseTeamId(payload.teamId),
+      baseUpdatedAt: parseBaseUpdatedAt(payload.baseUpdatedAt),
     };
   }
 
@@ -442,6 +474,17 @@ function sessionAccountId(payload: Record<string, unknown>): string | undefined 
 
 function sessionAppCode(payload: Record<string, unknown>): string | undefined {
   return optionalString(payload._appCode) ?? optionalString(asRecord(payload._session).appId);
+}
+
+function parseBaseUpdatedAt(raw: unknown): Date | undefined {
+  if (raw === undefined || raw === null || raw === '') {
+    return undefined;
+  }
+  const date = typeof raw === 'string' ? new Date(raw) : null;
+  if (!date || Number.isNaN(date.getTime())) {
+    rpcFail(400, 'baseUpdatedAt 无效');
+  }
+  return date;
 }
 
 function parseTeamId(raw: unknown): string | null | undefined {

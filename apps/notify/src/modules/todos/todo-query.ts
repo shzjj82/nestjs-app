@@ -24,6 +24,7 @@ export async function listMineTodos(
     bizCode: string;
     userId: string;
     statuses?: CanonicalTodoStatus[];
+    pageId?: string;
     skip: number;
     take: number;
   },
@@ -36,6 +37,9 @@ export async function listMineTodos(
     .orderBy('todo.created_at', 'DESC')
     .skip(opts.skip)
     .take(opts.take);
+  if (opts.pageId) {
+    qb.andWhere(ON_PAGE, { pageId: opts.pageId });
+  }
   if (opts.statuses?.length) {
     qb.andWhere('todo.status IN (:...statuses)', {
       statuses: expandStatusQuery(opts.statuses),

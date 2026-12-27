@@ -290,11 +290,7 @@ export class TodosService implements OnModuleInit {
         return data?.pageId === pageId || (isPageRef(data?.page) && data.page.id === pageId);
       });
     }
-    return {
-      ...record,
-      items: mapped,
-      total: pageId ? mapped.length : record.total,
-    };
+    return { ...record, items: mapped };
   }
 
   private async call<T = unknown>(pattern: string, payload: unknown): Promise<T> {
