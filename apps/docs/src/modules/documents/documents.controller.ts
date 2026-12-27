@@ -1,7 +1,19 @@
 import { Controller, UseInterceptors } from '@nestjs/common';
 import { MessagePattern } from '@nestjs/microservices';
 import { ApiDoc, DocsHandleLogInterceptor, MQTT_PATTERNS, sharePattern, MQTT_GROUPS } from '@app/common';
-import { asRecord, optionalString, requiredString, rpcFail } from '@app/common';
+import {
+  asRecord,
+  assertDocBodySize,
+  assertMaxLength,
+  DOC_COVER_URL_MAX,
+  DOC_SLUG_MAX,
+  DOC_TITLE_MAX,
+  optionalString,
+  optionalUuid,
+  requiredString,
+  requireUuid,
+  rpcFail,
+} from '@app/common';
 import { resolveAppCode } from '@app/common';
 import { isDocKind } from '@app/common';
 import {
@@ -178,7 +190,7 @@ export class DocumentsController {
     const grants = await this.grants(payload);
     this.assertAssignableTeam(payload, input.teamId, grants.writable);
     const post = await this.posts.update(
-      requiredString(payload.id, 'id'),
+      requireUuid(payload.id, 'id'),
       input,
       grants.writable,
     );
@@ -194,7 +206,7 @@ export class DocumentsController {
   @MessagePattern(sharePattern(MQTT_GROUPS.DOCS, MQTT_PATTERNS.DOC_POST_DELETE))
   @ApiDoc({ name: '删除文档' })
   async remove(payload: Record<string, unknown>) {
-    const id = requiredString(payload.id, 'id');
+    const id = requireUuid(payload.id, 'id');
     await this.requireInBiz(payload);
     const grants = await this.grants(payload);
     if (!(await this.posts.remove(id, authorAccountId(payload), grants.writable))) {
@@ -210,7 +222,7 @@ export class DocumentsController {
     await this.requireInBiz(payload);
     const grants = await this.grants(payload);
     const result = await this.posts.createLinkedChild(
-      requiredString(payload.id, 'id'),
+      requireUuid(payload.id, 'id'),
       authorAccountId(payload),
       grants.writable,
     );
@@ -224,10 +236,9 @@ export class DocumentsController {
   async reparent(payload: Record<string, unknown>) {
     await this.requireInBiz(payload);
     const grants = await this.grants(payload);
-    const raw = payload.parentId;
-    const parentId = raw === undefined || raw === null ? null : String(raw);
+    const parentId = optionalUuid(payload.parentId, 'parentId') ?? null;
     return this.posts.reparent(
-      requiredString(payload.id, 'id'),
+      requireUuid(payload.id, 'id'),
       parentId,
       authorAccountId(payload),
       grants.writable,
@@ -236,7 +247,7 @@ export class DocumentsController {
 
   /** 按 id 操作的文档必须属于当前业务，否则按不存在处理 */
   private async requireInBiz(payload: Record<string, unknown>) {
-    const post = await this.posts.findById(requiredString(payload.id, 'id'));
+    const post = await this.posts.findById(requireUuid(payload.id, 'id'));
     if (!post || post.appCode !== resolveAppCode(payload)) {
       rpcFail(404, 'NOT_FOUND');
     }
@@ -258,7 +269,9 @@ export class DocumentsController {
     const parentId =
       payload.parentId === 'null' || payload.parentId === null
         ? null
-        : optionalString(payload.parentId);
+        : payload.parentId === undefined
+          ? undefined
+          : requireUuid(payload.parentId, 'parentId');
     const { posts, total } = await this.posts.list({
       appCode,
       type: optionalString(payload.type),
@@ -300,28 +313,31 @@ export class DocumentsController {
     teamId?: string | null;
   } {
     const title = requiredString(payload.title, 'title');
+    assertMaxLength(title, DOC_TITLE_MAX, 'title');
     const body = payload.body;
     if (!isEditorJsDocument(body)) {
       rpcFail(400, 'INVALID_BODY');
     }
+    assertDocBodySize(body);
+    const slug = optionalString(payload.slug);
+    if (slug) {
+      assertMaxLength(slug, DOC_SLUG_MAX, 'slug');
+    }
+    const coverUrl = optionalString(payload.coverUrl) ?? '';
+    assertMaxLength(coverUrl, DOC_COVER_URL_MAX, 'coverUrl');
     const kind =
       typeof payload.kind === 'string' && isDocKind(payload.kind) ? payload.kind : undefined;
     return {
       appCode: resolveAppCode(payload),
       id: optionalString(payload.id),
       title,
-      slug: optionalString(payload.slug),
+      slug,
       type: optionalString(payload.type) ?? '',
       kind,
-      parentId:
-        payload.parentId === undefined
-          ? undefined
-          : payload.parentId === null
-            ? null
-            : String(payload.parentId),
+      parentId: optionalUuid(payload.parentId, 'parentId'),
       treeSort: typeof payload.treeSort === 'number' ? payload.treeSort : undefined,
       summary: optionalString(payload.summary) ?? '',
-      coverUrl: optionalString(payload.coverUrl) ?? '',
+      coverUrl,
       props: asRecord(payload.props),
       tags: payload.tags === undefined ? undefined : normalizeTags(payload.tags),
       body,

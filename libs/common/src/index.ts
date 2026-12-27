@@ -10,6 +10,7 @@ export * from './editor/document-ancestors';
 export * from './editor/document-list';
 export * from './editor/document-tags';
 export * from './editor/document-page-link';
+export * from './editor/limits';
 export * from './editor/list-scope';
 export * from './editor/post';
 export * from './http/body-limit';

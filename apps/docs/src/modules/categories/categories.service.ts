@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
 import { Repository } from 'typeorm';
-import { rpcFail } from '@app/common';
+import { isUuid, rpcFail } from '@app/common';
 import { CategoryEntity, DocumentEntity } from '../../entities';
 import {
   findDocumentsUsingTag,
@@ -57,6 +57,9 @@ export class CategoriesService {
   }
 
   async findById(id: string): Promise<Category | null> {
+    if (!isUuid(id)) {
+      rpcFail(400, 'id 无效');
+    }
     const row = await this.categories.findOne({ where: { id } });
     return row ? this.toCategory(row) : null;
   }
@@ -155,6 +158,9 @@ export class CategoriesService {
       sort?: number;
     },
   ): Promise<Category | null> {
+    if (!isUuid(id)) {
+      rpcFail(400, 'id 无效');
+    }
     const existing = await this.categories.findOne({ where: { id } });
     if (!existing) {
       return null;
@@ -273,13 +279,4 @@ export class CategoriesService {
     }
     await this.posts.save(rows);
   }
-}
-
-function isUuid(value?: string): value is string {
-  return Boolean(
-    value &&
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-      value,
-    ),
-  );
 }

@@ -7,10 +7,12 @@ import {
   HttpException,
   Injectable,
   NotFoundException,
+  PayloadTooLargeException,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
+import { jsonByteLength, mqttPayloadMaxBytes } from '@app/common';
 import { lastValueFrom, TimeoutError } from 'rxjs';
 import { timeout } from 'rxjs/operators';
 
@@ -19,6 +21,9 @@ const MQTT_TIMEOUT_MS = Number(process.env.MQTT_TIMEOUT_MS ?? 30000);
 @Injectable()
 export class MqttProxy {
   send<T>(client: ClientProxy, pattern: string, data: unknown = {}, timeoutMs = MQTT_TIMEOUT_MS) {
+    if (jsonByteLength(data) > mqttPayloadMaxBytes()) {
+      throw new PayloadTooLargeException('请求内容过大');
+    }
     return lastValueFrom(
       client.send<T>(pattern, data).pipe(timeout(timeoutMs)),
     ).catch((err: unknown) => {
@@ -29,6 +34,9 @@ export class MqttProxy {
   private toHttpError(pattern: string, err: unknown): Error {
     if (err instanceof TimeoutError) {
       return new GatewayTimeoutException(`MQTT 请求超时: ${pattern}`);
+    }
+    if (this.isOversizeMqtt(err)) {
+      return new PayloadTooLargeException('请求内容过大');
     }
 
     const payload = this.asRecord(err);
@@ -54,6 +62,8 @@ export class MqttProxy {
         return new NotFoundException(message);
       case 409:
         return new ConflictException(message);
+      case 413:
+        return new PayloadTooLargeException(message);
       case 502:
         return new BadGatewayException(message);
       case 503:
@@ -63,6 +73,20 @@ export class MqttProxy {
       default:
         return new BadGatewayException(message);
     }
+  }
+
+  private isOversizeMqtt(err: unknown): boolean {
+    const message = String(
+      err instanceof Error
+        ? err.message
+        : typeof err === 'object' && err && 'message' in err
+          ? (err as { message?: unknown }).message
+          : err ?? '',
+    ).toLowerCase();
+    return (
+      message.includes('oversize packet') ||
+      message.includes('packet too large')
+    );
   }
 
   private asRecord(

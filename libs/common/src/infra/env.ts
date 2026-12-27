@@ -127,6 +127,15 @@ export function httpJsonLimitBytes(): number {
   return Number.isFinite(raw) && raw > 0 ? raw : uploadMaxBytes();
 }
 
+/**
+ * MQTT 单包上限，需与 Mosquitto max_packet_size 一致。
+ * Mosquitto 2.1 默认 2,000,000；仓库 docker/mosquitto.conf 放到 32MB 后应同步加大本值。
+ */
+export function mqttMaxPacketBytes(): number {
+  const raw = Number(process.env.MQTT_MAX_PACKET_BYTES ?? 2_000_000);
+  return Number.isFinite(raw) && raw > 0 ? raw : 2_000_000;
+}
+
 export type UploadDriver = 'minio' | 'oss' | 'cos';
 
 export function uploadDriver(): UploadDriver {

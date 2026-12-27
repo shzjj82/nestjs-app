@@ -2,7 +2,14 @@ import { Controller, UseInterceptors } from '@nestjs/common';
 import { MessagePattern } from '@nestjs/microservices';
 import { ApiDoc, DocsHandleLogInterceptor, MQTT_PATTERNS, sharePattern, MQTT_GROUPS } from '@app/common';
 import { resolveAppCode } from '@app/common';
-import { optionalString, requiredString, rpcFail } from '@app/common';
+import {
+  assertMaxLength,
+  CATEGORY_HINT_MAX,
+  optionalString,
+  requiredString,
+  requireUuid,
+  rpcFail,
+} from '@app/common';
 import {
   isCategoryKind,
   isStoredColor,
@@ -46,7 +53,7 @@ export class CategoriesController {
   async updateCategory(payload: Record<string, unknown>) {
     await this.requireInBiz(payload);
     const category = await this.categories.update(
-      requiredString(payload.id, 'id'),
+      requireUuid(payload.id, 'id'),
       this.parseCategory(payload),
     );
     if (!category) {
@@ -59,7 +66,7 @@ export class CategoriesController {
   @ApiDoc({ name: '删除分类' })
   async deleteCategory(payload: Record<string, unknown>) {
     await this.requireInBiz(payload);
-    if (!(await this.categories.remove(requiredString(payload.id, 'id')))) {
+    if (!(await this.categories.remove(requireUuid(payload.id, 'id')))) {
       rpcFail(404, 'NOT_FOUND');
     }
     return null;
@@ -67,7 +74,7 @@ export class CategoriesController {
 
   /** 按 id 操作的分类必须属于当前业务，否则按不存在处理 */
   private async requireInBiz(payload: Record<string, unknown>) {
-    const category = await this.categories.findById(requiredString(payload.id, 'id'));
+    const category = await this.categories.findById(requireUuid(payload.id, 'id'));
     if (!category || category.appCode !== resolveAppCode(payload)) {
       rpcFail(404, 'NOT_FOUND');
     }
@@ -81,12 +88,15 @@ export class CategoriesController {
     if (!isStoredColor(color) || !isCategoryKind(kind)) {
       rpcFail(400, 'INVALID_INPUT');
     }
+    const slug = optionalString(payload.slug);
+    const hint = optionalString(payload.hint) ?? '';
+    assertMaxLength(hint, CATEGORY_HINT_MAX, 'hint');
     return {
       appCode: resolveAppCode(payload),
       id: optionalString(payload.id),
       name,
-      slug: optionalString(payload.slug),
-      hint: optionalString(payload.hint) ?? '',
+      slug,
+      hint,
       color,
       kind: kind as CategoryKind,
       nav: payload.nav === undefined ? undefined : payload.nav === true,

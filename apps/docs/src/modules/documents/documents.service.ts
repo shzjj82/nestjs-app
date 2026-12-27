@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { CategoriesService } from '../categories/categories.service';
-import { rpcFail } from '@app/common';
+import { isUuid, rpcFail } from '@app/common';
 import { resolveDocKind, type DocKind } from '@app/common';
 import {
   loadDocumentList,
@@ -227,6 +227,9 @@ export class DocumentsService {
   }
 
   async findById(id: string): Promise<DocPost | null> {
+    if (!isUuid(id)) {
+      rpcFail(400, 'id 无效');
+    }
     const row = await this.posts.findOne({ where: { id } });
     return row ? this.toPost(row) : null;
   }

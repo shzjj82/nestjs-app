@@ -1,9 +1,18 @@
-import { HttpException, NotFoundException } from '@nestjs/common';
-import { throwError } from 'rxjs';
+import { HttpException, NotFoundException, PayloadTooLargeException } from '@nestjs/common';
+import { of, throwError } from 'rxjs';
 import { MqttProxy } from '../../src/modules/mqtt/mqtt.proxy';
 
 describe('MqttProxy business codes', () => {
   const proxy = new MqttProxy();
+  const originalMqtt = process.env.MQTT_MAX_PACKET_BYTES;
+
+  afterEach(() => {
+    if (originalMqtt === undefined) {
+      delete process.env.MQTT_MAX_PACKET_BYTES;
+    } else {
+      process.env.MQTT_MAX_PACKET_BYTES = originalMqtt;
+    }
+  });
 
   function client(error: unknown) {
     return {
@@ -51,5 +60,27 @@ describe('MqttProxy business codes', () => {
         'wiki.post.findId',
       ),
     ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('rejects payloads that would exceed the mqtt packet budget', async () => {
+    process.env.MQTT_MAX_PACKET_BYTES = '120000';
+    const send = jest.fn(() => of({ ok: true }));
+    await expect(
+      Promise.resolve().then(() =>
+        proxy.send({ send } as never, 'wiki.post.create', {
+          body: 'x'.repeat(80_000),
+        }),
+      ),
+    ).rejects.toBeInstanceOf(PayloadTooLargeException);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('maps broker oversize packet errors to 413', async () => {
+    await expect(
+      proxy.send(
+        client(new Error('disconnected: oversize packet')) as never,
+        'wiki.post.create',
+      ),
+    ).rejects.toBeInstanceOf(PayloadTooLargeException);
   });
 });
