@@ -17,6 +17,8 @@ import { sanitizeChatHistory, type NormalizedMessage } from './messages';
 import { prepareTurn } from './material';
 import { callModel, isUpstreamError, iterateUpstream } from './model';
 import { ConversationsService } from '../conversations/conversations.service';
+import { AgentChatRunner } from './agent/runner';
+import { agentEnabled } from '../../ai/env';
 
 @Injectable()
 export class ChatService {
@@ -28,6 +30,7 @@ export class ChatService {
     private readonly prompts: PromptsService,
     private readonly tools: ChatToolChooser,
     @Inject(CHAT_MODEL) private readonly model: ChatModelPort,
+    private readonly agent: AgentChatRunner,
   ) {}
 
   status() {
@@ -37,12 +40,16 @@ export class ChatService {
       model: aiModel(),
       rag: rag.enabled,
       embeddingModel: rag.embeddingModel,
+      deep: aiConfigured() && agentEnabled(),
     };
   }
 
   async complete(payload: unknown): Promise<AgentChatResult> {
     this.assertConfigured();
     const input = parseChatInput(payload);
+    if (input.mode === 'deep' && agentEnabled()) {
+      return this.agent.complete(input, payload);
+    }
     const session = await this.beginSession(input, payload);
     const prepared = await prepareTurn(
       this.deps(),
@@ -103,9 +110,13 @@ export class ChatService {
     }
   }
 
-  async *streamEvents(payload: unknown): AsyncGenerator<AgentChatStreamEvent> {
+  async *streamEvents(payload: unknown, signal?: AbortSignal): AsyncGenerator<AgentChatStreamEvent> {
     this.assertConfigured();
     const input = parseChatInput(payload);
+    if (input.mode === 'deep' && agentEnabled()) {
+      yield* this.agent.stream(input, payload, signal);
+      return;
+    }
     const session = await this.beginSession(input, payload);
     const lastUser = [...session.messages].reverse().find((item) => item.role === 'user');
     if (!lastUser) {

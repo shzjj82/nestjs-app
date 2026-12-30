@@ -7,7 +7,8 @@ export function parseChatInput(payload: unknown): AgentChatInput {
   if (!Array.isArray(data.messages)) {
     rpcFail(400, 'AI_EMPTY');
   }
-  const messages = normalizeMessages(data.messages);
+  const deep = data.mode === 'deep';
+  const messages = normalizeMessages(data.messages, deep ? 30000 : 8000);
   if (messages.length === 0 || messages[messages.length - 1]?.role !== 'user') {
     rpcFail(400, 'AI_EMPTY');
   }
@@ -15,7 +16,7 @@ export function parseChatInput(payload: unknown): AgentChatInput {
   const conversationId = optionalString(data.conversationId);
   return {
     messages,
-    attachments: parseAttachments(data.attachments),
+    attachments: parseAttachments(data.attachments, deep),
     system: optionalString(data.system),
     conversationId,
     sync: data.sync !== false,
@@ -24,10 +25,20 @@ export function parseChatInput(payload: unknown): AgentChatInput {
       Number.isFinite(ragTopK) && ragTopK > 0
         ? Math.min(20, Math.floor(ragTopK))
         : undefined,
+    ...(deep ? { mode: 'deep' as const } : {}),
+    pageId: uuidOrUndefined(data.pageId),
+    timeZone: optionalString(data.timeZone)?.slice(0, 64),
+    locale: optionalString(data.locale)?.slice(0, 16),
+    regenerate: data.regenerate === true,
   };
 }
 
-function parseAttachments(raw: unknown): AgentChatAttachment[] {
+function uuidOrUndefined(value: unknown): string | undefined {
+  const text = optionalString(value);
+  return text && /^[0-9a-f-]{36}$/i.test(text) ? text : undefined;
+}
+
+function parseAttachments(raw: unknown, deep = false): AgentChatAttachment[] {
   if (raw == null) {
     return [];
   }
@@ -54,7 +65,7 @@ function parseAttachments(raw: unknown): AgentChatAttachment[] {
     }
     if (rec.kind === 'text') {
       const name = String(rec.name ?? '').trim();
-      const text = String(rec.text ?? '');
+      const text = String(rec.text ?? '').slice(0, deep ? 50000 : 12000);
       const url = String(rec.url ?? '').trim();
       if (name && text) {
         items.push({

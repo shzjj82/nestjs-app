@@ -9,7 +9,12 @@ import { deleteChunksByDocId, deleteChunksBySource, deleteChunksFromPayload } fr
 import { EmbeddingService } from './embedding.service';
 import { indexDocument } from './index-doc';
 import { RagPort, type ChatTodo } from './rag-port';
-import { searchChunks, searchChunksForChat } from './search-chunks';
+import {
+  docExtrasForAgent,
+  searchChunks,
+  searchChunksForChat,
+  searchDocsForAgent,
+} from './search-chunks';
 import { listTodosForChat as askWikiTodos } from './wiki-scope';
 
 @Injectable()
@@ -92,5 +97,26 @@ export class RagService extends RagPort implements OnModuleInit {
     status: string;
   }): Promise<{ available: boolean; items: ChatTodo[] }> {
     return askWikiTodos(this.wiki, this.logger, input);
+  }
+
+  searchDocsForAgent(input: { payload: unknown; query: string; limit?: number }): Promise<AgentRagSource[]> {
+    return searchDocsForAgent(
+      {
+        logger: this.logger,
+        embedding: this.embedding,
+        db: this.db,
+        wiki: this.wiki,
+        redis: this.redis,
+      },
+      input,
+    );
+  }
+
+  docExtrasForAgent(input: { appCode: string; docId: string }): Promise<string> {
+    return docExtrasForAgent(this.db, input);
+  }
+
+  wikiClient(): ClientProxy {
+    return this.wiki;
   }
 }

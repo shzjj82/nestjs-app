@@ -158,6 +158,125 @@ function attachmentName(content: string): string | undefined {
   return name || undefined;
 }
 
+/** 深度问答检索：不按分数丢掉片段，交给模型判断。同时补标题关键词命中。 */
+export async function searchDocsForAgent(
+  deps: {
+    logger: Logger;
+    embedding: EmbeddingService;
+    db: DataSource;
+    wiki: ClientProxy;
+    redis: Redis;
+  },
+  input: { payload: unknown; query: string; limit?: number },
+): Promise<AgentRagSource[]> {
+  const query = input.query.trim().slice(0, 2000);
+  if (!query) {
+    return [];
+  }
+  const limit = Math.min(50, Math.max(1, Math.floor(input.limit ?? 10)));
+  const [vectorHits, titleHits] = await Promise.all([
+    deps.embedding.configured()
+      ? searchChunksForChat(deps, { payload: input.payload, query, topK: 8 })
+      : Promise.resolve([]),
+    searchTitlesForAgent(deps, input.payload, query),
+  ]);
+  const seen = new Set<string>();
+  const out: AgentRagSource[] = [];
+  for (const item of [...titleHits, ...vectorHits]) {
+    const key = `${item.docId}:${item.chunkIndex}:${item.sourceType}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    out.push(item);
+    if (out.length >= limit) {
+      break;
+    }
+  }
+  return out;
+}
+
+async function searchTitlesForAgent(
+  deps: { db: DataSource; wiki: ClientProxy; redis: Redis; logger: Logger },
+  payload: unknown,
+  query: string,
+): Promise<AgentRagSource[]> {
+  try {
+    const appCode = requireBizCode(payload);
+    const accountId = sessionAccountId(payload);
+    if (!accountId) {
+      return [];
+    }
+    const teamIds = await readableTeamIds(deps.wiki, deps.redis, {
+      accountId,
+      appCode,
+      bizCode: appCode,
+    });
+    const params: unknown[] = [appCode, accountId, `%${query.replace(/[%_]/g, '')}%`, ragMinVersion()];
+    let visibilitySql = `(visibility = 'public' OR author_id = $2)`;
+    if (teamIds.length) {
+      params.push(teamIds);
+      visibilitySql = `(visibility = 'public' OR author_id = $2 OR team_id = ANY($5::uuid[]))`;
+    }
+    const rows = (await deps.db.query(
+      `
+      SELECT DISTINCT ON (doc_id)
+        doc_id AS "docId",
+        title,
+        slug,
+        chunk_index AS "chunkIndex",
+        content,
+        source_type AS "sourceType",
+        source_key AS "sourceKey",
+        heading_path AS "headingPath"
+      FROM ag_rag_chunks
+      WHERE app_code = $1
+        AND ${visibilitySql}
+        AND embedding_version >= $4
+        AND title ILIKE $3
+      ORDER BY doc_id, chunk_index
+      LIMIT 6
+      `,
+      params,
+    )) as Array<{
+      docId: string;
+      title: string;
+      slug: string;
+      chunkIndex: number;
+      content: string;
+      sourceType: string;
+      sourceKey: string | null;
+      headingPath: string[] | null;
+    }>;
+    return rows.map((row) => toSource({ ...row, score: 1 }));
+  } catch (err) {
+    deps.logger.warn(`agent title search failed: ${err instanceof Error ? err.message : String(err)}`);
+    return [];
+  }
+}
+
+/** 一篇文章索引里的附件和图片文字，供读全文时补充。 */
+export async function docExtrasForAgent(
+  db: DataSource,
+  input: { appCode: string; docId: string },
+): Promise<string> {
+  const rows = (await db.query(
+    `
+    SELECT content, source_type AS "sourceType"
+    FROM ag_rag_chunks
+    WHERE app_code = $1 AND doc_id = $2 AND source_type <> 'editorjs'
+    ORDER BY chunk_index
+    LIMIT 12
+    `,
+    [input.appCode, input.docId],
+  )) as Array<{ content: string; sourceType: string }>;
+  return rows
+    .map((row) => String(row.content ?? '').trim())
+    .filter(Boolean)
+    .join('\n\n')
+    .slice(0, 12000);
+}
+
 function resolveMinScore(payload: Record<string, unknown>): number | null {
   const raw = payload.minScore;
   if (raw === undefined || raw === null || raw === '') {

@@ -13,7 +13,7 @@ export type NormalizedMessage = { role: AgentChatRole; content: string };
 
 export const CHAT_HISTORY_LIMIT = 24;
 
-export function normalizeMessages(messages: unknown[]): NormalizedMessage[] {
+export function normalizeMessages(messages: unknown[], charLimit = 8000): NormalizedMessage[] {
   return sanitizeChatHistory(
     messages
       .filter(
@@ -27,22 +27,25 @@ export function normalizeMessages(messages: unknown[]): NormalizedMessage[] {
         role: item.role,
         content: String(item.content ?? ''),
       })),
+    CHAT_HISTORY_LIMIT,
+    charLimit,
   );
 }
 
 export function sanitizeChatHistory(
   messages: NormalizedMessage[],
   limit = CHAT_HISTORY_LIMIT,
+  charLimit = 8000,
 ): NormalizedMessage[] {
   const cleaned: NormalizedMessage[] = [];
   for (const item of messages) {
-    const content = item.content.trim().slice(0, 8000);
+    const content = item.content.trim().slice(0, charLimit);
     if (!content) {
       continue;
     }
     const last = cleaned[cleaned.length - 1];
     if (last && last.role === item.role) {
-      last.content = `${last.content}\n\n${content}`.slice(0, 8000);
+      last.content = `${last.content}\n\n${content}`.slice(0, charLimit);
       continue;
     }
     cleaned.push({ role: item.role, content });

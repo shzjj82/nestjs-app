@@ -2,6 +2,7 @@ import { RpcException } from '@nestjs/microservices';
 
 jest.mock('@nestjs/typeorm', () => ({
   InjectRepository: () => () => undefined,
+  InjectDataSource: () => () => undefined,
   TypeOrmModule: { forFeature: () => ({}) },
 }));
 
@@ -84,7 +85,10 @@ function makeChat(conversations = makeConversations(), model = makeModel()) {
     choose: jest.fn(async (query: string) => [{ name: LOOKUP_MATERIAL, query }] as ChosenTool[]),
   } as ChatToolChooser & { choose: jest.Mock };
   return {
-    chat: new ChatService(rag, conversations, prompts, tools, model),
+    chat: new ChatService(rag, conversations, prompts, tools, model, {
+      complete: jest.fn(),
+      stream: jest.fn(),
+    } as never),
     conversations,
     rag,
     tools,
@@ -128,6 +132,7 @@ describe('ChatService', () => {
     delete process.env.AI_API_KEY;
     const status = makeChat().chat.status();
     expect(status.enabled).toBe(false);
+    expect(status.deep).toBe(false);
     expect(status).not.toHaveProperty('base');
     expect(status).not.toHaveProperty('key');
   });

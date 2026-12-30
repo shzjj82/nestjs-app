@@ -82,7 +82,7 @@ export async function pageTodosForIndex(
 export async function listTodosForChat(
   wiki: ClientProxy,
   logger: Logger,
-  input: { payload: unknown; status: string },
+  input: { payload: unknown; status: string; pageId?: string },
 ): Promise<{ available: boolean; items: ChatTodo[] }> {
   try {
     const raw = await lastValueFrom(
@@ -92,6 +92,7 @@ export async function listTodosForChat(
           status: input.status,
           page: 1,
           pageSize: 30,
+          ...(input.pageId ? { pageId: input.pageId } : {}),
         })
         .pipe(timeout(4000)),
     );

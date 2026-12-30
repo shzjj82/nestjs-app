@@ -29,7 +29,11 @@ import { ClientHub } from '../mqtt/client.hub';
 import { markWikiCitations } from '@app/common';
 import { requestPathname } from '../proxy/proxy.routes';
 
-function agentsMqttTimeoutMs() {
+function agentsMqttTimeoutMs(deep = false) {
+  if (deep) {
+    const n = Number(process.env.AGENTS_AGENT_TIMEOUT_MS ?? 300_000);
+    return Number.isFinite(n) && n > 0 ? n : 300_000;
+  }
   const n = Number(process.env.AGENTS_MQTT_TIMEOUT_MS ?? 90_000);
   return Number.isFinite(n) && n > 0 ? n : 90_000;
 }
@@ -69,7 +73,7 @@ export class AgentsOverrideController {
     if (body?.sync === false) {
       // 流式仍直连 agents HTTP。知识库这条写出前再套出处标记。
       const wiki = requestPathname(req).startsWith('/wiki/agents');
-      await this.pipeStream(res, payload, wiki);
+      await this.pipeStream(req, res, payload, wiki);
       return;
     }
     const wiki = requestPathname(req).startsWith('/wiki/agents');
@@ -78,7 +82,7 @@ export class AgentsOverrideController {
         wiki ? WIKI_CLIENT : AGENTS_CLIENT,
         wiki ? MQTT_PATTERNS.WIKI_AGENTS_CHAT : MQTT_PATTERNS.AGENTS_CHAT,
         payload,
-        agentsMqttTimeoutMs(),
+        agentsMqttTimeoutMs(body?.mode === 'deep'),
       );
       res.status(200).json(ok(unwrapData(raw)));
     } catch (err) {
@@ -98,15 +102,20 @@ export class AgentsOverrideController {
     }
   }
 
-  private async pipeStream(res: Response, payload: unknown, wiki = false) {
+  private async pipeStream(req: Request, res: Response, payload: unknown, wiki = false) {
     let upstream: globalThis.Response;
+    const closed = new AbortController();
+    const onClose = () => closed.abort();
+    req.on('close', onClose);
     try {
       upstream = await fetch(`${agentsHttpUrl()}/internal/chat/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        signal: closed.signal,
       });
     } catch {
+      req.off('close', onClose);
       throw new BadGatewayException('agents 流式入口不可达');
     }
     if (!upstream.ok) {
@@ -160,10 +169,12 @@ export class AgentsOverrideController {
     }
     res.end();
     this.recordStreamUsage(payload, forwarded);
+    req.off('close', onClose);
   }
 
   /** 流式回复已经结束。记账失败不能再影响已经发出的内容。 */
   private recordStreamUsage(payload: unknown, forwarded: string) {
+    if (forwarded.includes('"usageRecorded":true')) return;
     const usage = usageFromSseText(forwarded);
     const session = asRecord(asRecord(payload)._session);
     if (!usage || !session.accountId) return;
@@ -211,6 +222,10 @@ function rewriteWikiSse(block: string): string {
 
 function sanitizeBody(body: AgentChatInput | Record<string, unknown> | undefined) {
   const raw = body && typeof body === 'object' ? { ...body } : {};
-  delete (raw as { _bizCode?: unknown })._bizCode;
+  for (const key of Object.keys(raw)) {
+    if (key.startsWith('_')) {
+      delete (raw as Record<string, unknown>)[key];
+    }
+  }
   return raw;
 }

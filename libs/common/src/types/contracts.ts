@@ -409,6 +409,8 @@ export type AgentChatAttachment =
   | { kind: 'image'; name: string; url: string }
   | { kind: 'text'; name: string; text: string; url?: string };
 
+export type AgentChatMode = 'fast' | 'deep';
+
 export interface AgentChatInput {
   messages: Array<{ role: AgentChatRole; content: string }>;
   attachments?: AgentChatAttachment[];
@@ -421,7 +423,31 @@ export interface AgentChatInput {
   rag?: boolean;
   /** RAG 取回片段数，默认 6 */
   ragTopK?: number;
+  /** 只有显式 deep 才走思考和多步只读工具；缺省或 fast 保持原流程 */
+  mode?: AgentChatMode;
+  /** 当前打开的文章，深度模式用来理解「这篇」 */
+  pageId?: string;
+  timeZone?: string;
+  locale?: string;
+  /** 重新回答上一轮：回放时丢掉上一轮助手内容，并替换那条助手消息 */
+  regenerate?: boolean;
 }
+
+/** 会话详情里给界面看的步骤。不含工具返回的全文。 */
+export type AgentStepSummary = {
+  id: string;
+  tool: string;
+  label: string;
+  status: 'running' | 'done' | 'error';
+};
+
+/** 深度模式落库的过程记录，供下一轮原样回放。 */
+export type AgentTurnTrace = {
+  reasoning: string;
+  steps: AgentStepSummary[];
+  /** 本轮模型消息和工具结果，不含最终给用户看的正文 */
+  messages: unknown[];
+};
 
 export interface AgentConversationInfo {
   id: string;
@@ -437,6 +463,9 @@ export interface AgentConversationMessageInfo {
   attachments: AgentChatAttachment[] | null;
   sources: AgentRagSource[] | null;
   createdAt: string;
+  /** 深度模式的思考摘要，历史会话用来恢复过程面板 */
+  reasoning?: string;
+  steps?: AgentStepSummary[];
 }
 
 export interface AgentConversationDetail extends AgentConversationInfo {
@@ -492,6 +521,8 @@ export interface AgentChatResult {
     completionTokens: number;
     totalTokens: number;
   };
+  /** 深度模式已由 agents 记账 */
+  usageRecorded?: boolean;
 }
 
 export interface AgentRagSearchInput {
@@ -507,6 +538,11 @@ export interface AgentRagSearchResult {
 
 export type AgentChatStreamEvent =
   | { delta: string }
+  /** 思考过程的增量。不计入最终回答。 */
+  | { reasoning: string }
+  /** 工具调用过程中的一句进展 */
+  | { progress: string }
+  | { step: AgentStepSummary }
   /** 流一开始就带上，提问已经入库，前端可以先记住这场对话 */
   | { conversationId: string }
   | {
@@ -518,5 +554,9 @@ export type AgentChatStreamEvent =
         completionTokens: number;
         totalTokens: number;
       };
+      /** 为 true 表示用量已由 agents 记账，网关不要再记一次 */
+      usageRecorded?: boolean;
+      steps?: AgentStepSummary[];
+      reasoning?: string;
     }
   | { error: string };

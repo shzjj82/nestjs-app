@@ -18,7 +18,9 @@ export class WikiChatService implements OnModuleInit {
 
   async chat(payload: Record<string, unknown>) {
     const result = await this.call<Record<string, unknown>>(MQTT_PATTERNS.AGENTS_CHAT, payload);
-    await this.usage.rememberTokens(payload, 'chat', result.usage);
+    if (result.usageRecorded !== true) {
+      await this.usage.rememberTokens(payload, 'chat', result.usage);
+    }
     return markChatReply(omitUsage(result));
   }
 
@@ -32,7 +34,8 @@ export class WikiChatService implements OnModuleInit {
   }
 
   private call<T>(pattern: string, payload: Record<string, unknown>) {
-    return callDownstream<T>(this.agents, pattern, payload, 90_000, '对话服务不可用');
+    const wait = payload.mode === 'deep' ? 300_000 : 90_000;
+    return callDownstream<T>(this.agents, pattern, payload, wait, '对话服务不可用');
   }
 }
 

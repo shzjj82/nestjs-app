@@ -8,6 +8,7 @@ import type {
   AgentConversationListResult,
   AgentConversationMessageInfo,
   AgentRagSource,
+  AgentTurnTrace,
 } from '@app/common';
 import { toPage } from '@app/common';
 import { Repository } from 'typeorm';
@@ -184,6 +185,7 @@ export class ConversationsService {
     assistantMessageId: string,
     content: string,
     sources?: AgentRagSource[],
+    trace?: AgentTurnTrace | null,
   ): Promise<void> {
     const row = await this.messages.findOne({ where: { id: assistantMessageId } });
     if (!row) {
@@ -192,6 +194,9 @@ export class ConversationsService {
     row.content = content;
     if (sources !== undefined) {
       row.sources = sources.length ? sources : null;
+    }
+    if (trace !== undefined) {
+      row.trace = trace;
     }
     await this.messages.save(row);
     await this.conversations.update({ id: row.conversationId }, { updatedAt: new Date() });
@@ -279,6 +284,28 @@ export class ConversationsService {
       attachments: row.attachments,
       sources: row.sources,
       createdAt: row.createdAt.toISOString(),
+      ...(row.trace?.reasoning ? { reasoning: row.trace.reasoning.slice(0, 4000) } : {}),
+      ...(row.trace?.steps?.length ? { steps: row.trace.steps } : {}),
     };
+  }
+
+  /** 深度模式回放：用户原文，加上上一轮保存的工具过程。 */
+  async loadAgentRows(conversationId: string): Promise<ConversationMessageEntity[]> {
+    const rows = await this.messages.find({ where: { conversationId } });
+    return rows.slice().sort(compareConversationMessages);
+  }
+
+  /** 重新回答时清掉上一轮助手正文，保留提问。 */
+  async resetLastAssistant(conversationId: string): Promise<string | null> {
+    const rows = await this.loadAgentRows(conversationId);
+    const last = rows[rows.length - 1];
+    if (!last || last.role !== 'assistant') {
+      return null;
+    }
+    last.content = '';
+    last.sources = null;
+    last.trace = null;
+    await this.messages.save(last);
+    return last.id;
   }
 }

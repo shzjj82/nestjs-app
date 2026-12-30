@@ -1,4 +1,9 @@
-import type { AgentChatAttachment, AgentChatRole, AgentRagSource } from '@app/common';
+import type {
+  AgentChatAttachment,
+  AgentChatRole,
+  AgentRagSource,
+  AgentTurnTrace,
+} from '@app/common';
 import {
   Column,
   CreateDateColumn,
@@ -34,6 +39,10 @@ export class ConversationMessageEntity {
 
   @Column({ type: 'jsonb', nullable: true })
   sources: AgentRagSource[] | null;
+
+  /** 深度模式的思考、步骤和回放消息。快速模式为空。 */
+  @Column({ type: 'jsonb', nullable: true })
+  trace: AgentTurnTrace | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;

@@ -1,6 +1,6 @@
-import { Body, Controller, Post, Res } from '@nestjs/common';
+import { Body, Controller, Post, Req, Res } from '@nestjs/common';
 import { RpcException } from '@nestjs/microservices';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { ChatService } from './chat.service';
 import { encodeSse, startSseHeartbeat } from '../../http/sse';
 
@@ -9,8 +9,11 @@ export class ChatHttpController {
   constructor(private readonly chat: ChatService) {}
 
   @Post('internal/chat/stream')
-  async stream(@Body() body: unknown, @Res() res: Response) {
+  async stream(@Body() body: unknown, @Req() req: Request, @Res() res: Response) {
     let stopHeartbeat: (() => void) | undefined;
+    const closed = new AbortController();
+    const onClose = () => closed.abort();
+    req.on('close', onClose);
     try {
       res.status(200);
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -20,7 +23,7 @@ export class ChatHttpController {
       res.socket?.setNoDelay(true);
       res.flushHeaders();
       stopHeartbeat = startSseHeartbeat(res, (chunk) => writeSse(res, chunk));
-      for await (const event of this.chat.streamEvents(body)) {
+      for await (const event of this.chat.streamEvents(body, closed.signal)) {
         writeSse(res, encodeSse(event));
       }
       writeSse(res, encodeSse('[DONE]'));
@@ -35,6 +38,7 @@ export class ChatHttpController {
       writeSse(res, encodeSse('[DONE]'));
       res.end();
     } finally {
+      req.off('close', onClose);
       stopHeartbeat?.();
     }
   }

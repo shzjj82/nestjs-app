@@ -160,7 +160,36 @@ export function ragMinVersion(): number {
 }
 
 /** DeepSeek 工具接口挂在 /v1/tools，对话 base 可能带或不带 /v1。 */
-export function deepseekToolsUrl(kind: 'ocr' | 'asr', base = aiApiBase()): string {
+export function deepseekToolsUrl(
+  kind: 'ocr' | 'asr' | 'search' | 'fetch',
+  base = aiApiBase(),
+): string {
   const origin = base.replace(/\/+$/, '').replace(/\/v1$/i, '');
   return `${origin}/v1/tools/${kind}`;
+}
+
+/** 深度问答总开关。设为 0 后 status 不再声明支持，带 mode=deep 的请求回退到原来的快速流程。 */
+export function agentEnabled(): boolean {
+  return process.env.AI_AGENT_ENABLED !== '0';
+}
+
+export function agentMaxSteps(): number {
+  return positiveInt(process.env.AI_AGENT_MAX_STEPS, 10);
+}
+
+export function agentTimeoutMs(): number {
+  return positiveMs(process.env.AI_AGENT_TIMEOUT_MS, 300_000);
+}
+
+export function agentIdleMs(): number {
+  return positiveMs(process.env.AI_AGENT_IDLE_MS, 90_000);
+}
+
+export function agentMaxPerAccount(): number {
+  return positiveInt(process.env.AI_AGENT_MAX_PER_ACCOUNT, 2);
+}
+
+function positiveInt(raw: string | undefined, fallback: number): number {
+  const n = Number(raw ?? fallback);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
 }

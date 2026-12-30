@@ -6,6 +6,7 @@ export const PROMPT_CODES = {
   chatRagGeneral: 'chat.rag.general',
   chatWeb: 'chat.web',
   chatTodo: 'chat.todo',
+  chatAgent: 'chat.agent',
   ocrImage: 'ocr.image',
   ocrImageFormat: 'ocr.image.format',
 } as const;
