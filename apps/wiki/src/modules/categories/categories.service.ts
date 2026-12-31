@@ -17,14 +17,27 @@ import {
   type CategoryKind,
 } from '@app/common';
 
+const CATEGORY_CACHE_TTL_MS = 30_000;
+
 @Injectable()
 export class CategoriesService {
+  private readonly listCache = new Map<
+    string,
+    { expiresAt: number; items: Category[] }
+  >();
+  private readonly inflight = new Map<string, Promise<Category[]>>();
+
   constructor(
     @InjectRepository(CategoryEntity)
     private readonly categories: Repository<CategoryEntity>,
     @InjectRepository(DocumentEntity)
     private readonly posts: Repository<DocumentEntity>,
   ) {}
+
+  private invalidate(appCode: string) {
+    this.listCache.delete(appCode);
+    this.inflight.delete(appCode);
+  }
 
   toCategory(row: CategoryEntity): Category {
     return {
@@ -43,11 +56,32 @@ export class CategoriesService {
   }
 
   async list(appCode: string): Promise<Category[]> {
-    const rows = await this.categories.find({
-      where: { appCode },
-      order: { sort: 'ASC', createdAt: 'ASC' },
-    });
-    return rows.map((row) => this.toCategory(row));
+    const now = Date.now();
+    const hit = this.listCache.get(appCode);
+    if (hit && hit.expiresAt > now) {
+      return [...hit.items];
+    }
+    let pending = this.inflight.get(appCode);
+    if (!pending) {
+      pending = this.categories
+        .find({
+          where: { appCode },
+          order: { sort: 'ASC', createdAt: 'ASC' },
+        })
+        .then((rows) => {
+          const items = rows.map((row) => this.toCategory(row));
+          this.listCache.set(appCode, {
+            expiresAt: Date.now() + CATEGORY_CACHE_TTL_MS,
+            items,
+          });
+          return items;
+        })
+        .finally(() => {
+          this.inflight.delete(appCode);
+        });
+      this.inflight.set(appCode, pending);
+    }
+    return [...(await pending)];
   }
 
   async listSlugs(appCode: string, kind: CategoryKind): Promise<string[]> {
@@ -142,6 +176,7 @@ export class CategoriesService {
         sort,
       }),
     );
+    this.invalidate(input.appCode);
     return this.toCategory(saved);
   }
 
@@ -194,6 +229,7 @@ export class CategoriesService {
     }
     existing.sort = typeof input.sort === 'number' ? input.sort : existing.sort;
     await this.categories.save(existing);
+    this.invalidate(appCode);
     if (slug !== oldSlug) {
       await this.renameSlugOnPosts(appCode, oldSlug, slug);
     }
@@ -207,6 +243,7 @@ export class CategoriesService {
     }
     await this.detachFromPosts(existing.appCode, existing.slug);
     await this.categories.delete({ id });
+    this.invalidate(existing.appCode);
     if (!(await this.listSlugs(existing.appCode, 'article')).length) {
       await this.create({
         appCode: existing.appCode,

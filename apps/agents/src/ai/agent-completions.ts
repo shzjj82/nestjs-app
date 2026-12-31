@@ -1,5 +1,5 @@
-import { readModelUsage, type ModelUsage } from '@app/common';
-import { aiApiBase, aiApiKey, aiModel } from './env';
+import { readModelUsage, type AgentReasoningEffort, type ModelUsage } from '@app/common';
+import { agentReasoningEffort, aiApiBase, aiApiKey, aiModel } from './env';
 
 export type AgentToolCall = {
   id: string;
@@ -41,6 +41,7 @@ export async function* streamAgentStep(
     signal: AbortSignal;
     tools: unknown[];
     toolChoice: 'auto' | 'none';
+    reasoningEffort?: AgentReasoningEffort;
   },
 ): AsyncGenerator<AgentStepDelta, AgentStepResult> {
   const apiKey = aiApiKey();
@@ -59,7 +60,7 @@ export async function* streamAgentStep(
       stream: true,
       stream_options: { include_usage: true },
       thinking: { type: 'enabled' },
-      reasoning_effort: 'high',
+      reasoning_effort: options.reasoningEffort ?? agentReasoningEffort(),
       safety_check: { level: 'high' },
       tools: options.tools,
       tool_choice: options.toolChoice,
@@ -188,7 +189,7 @@ function mergeToolCalls(calls: Map<number, AgentToolCall>, raw: unknown) {
     }
     const fn = asRecord(row.function);
     if (typeof fn.name === 'string' && fn.name) {
-      current.function.name = fn.name;
+      current.function.name += fn.name;
     }
     if (typeof fn.arguments === 'string') {
       current.function.arguments += fn.arguments;

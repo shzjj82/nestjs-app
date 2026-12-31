@@ -3,12 +3,12 @@ import { ClientProxy } from '@nestjs/microservices';
 import { asRecord, MQTT_PATTERNS, type AgentRagSource } from '@app/common';
 import { lastValueFrom } from 'rxjs';
 import { timeout } from 'rxjs/operators';
-import { editorJsToText } from '../../rag/text/editorjs-text';
+import { editorJsToMarkdown } from '../../rag/text/editorjs-text';
 import type { RagService } from '../../rag/rag.service';
 import { requireBizCode } from '../../../support/biz-code';
 
 /**
- * 深度问答只暴露 wiki-agent MCP 的只读工具。
+ * 深度问答内置的 wiki-agent 只读工具。
  * 名字和参数与 apps/editor/scripts/lib/wiki-mcp.mjs 保持一致，不接 DeepSeek 联网工具。
  */
 export const AGENT_TOOLS = [
@@ -33,7 +33,7 @@ export const AGENT_TOOLS = [
   ),
   tool(
     'read_article',
-    '以正文读取一篇文章，并返回父页面和直接子页面。长文可用 offset 分段续读。',
+    '以 Markdown 正文读取一篇文章，并返回父页面和直接子页面。长文可用 offset 分段续读。',
     {
       id: { type: 'string', description: '文章 id，可用 list_articles 或 search_articles 查到' },
       offset: { type: 'integer', description: '从第几个字符开始读，默认 0。长文续读时使用' },
@@ -42,20 +42,68 @@ export const AGENT_TOOLS = [
   ),
 ] as const;
 
+export const SERVER_TOOL_NAMES = new Set<string>(
+  AGENT_TOOLS.map((item) => item.function.name),
+);
+
+export type DocListItem = {
+  id: string;
+  title: string;
+  parentId: string | null;
+};
+
 export type AgentToolContext = {
   payload: unknown;
   question: string;
   sources: AgentRagSource[];
   cache: Map<string, string>;
+  metaCache?: Map<string, { label: string; pageId?: string }>;
+  docsCache?: Promise<DocListItem[]>;
 };
 
 export type AgentToolOutcome = {
   ok: boolean;
   text: string;
   label: string;
+  pageId?: string;
 };
 
 const READ_PAGE = 8000;
+const UUID_RE = /^[0-9a-f-]{36}$/i;
+
+export function toolRunningInfo(
+  name: string,
+  rawArgs: string,
+): { label: string; pageId?: string } {
+  try {
+    const args = rawArgs.trim()
+      ? (JSON.parse(rawArgs) as Record<string, unknown>)
+      : {};
+    if (name === 'search_articles') {
+      return { label: textArg(args.query) || '搜索文章' };
+    }
+    if (name === 'list_articles') {
+      return {
+        label: textArg(args.query) || textArg(args.parent_id) || textArg(args.parentId) || '全部文章',
+      };
+    }
+    if (name === 'read_article') {
+      const id = textArg(args.id);
+      return {
+        label: id || '读取文章',
+        ...(UUID_RE.test(id) ? { pageId: id } : {}),
+      };
+    }
+    const id = textArg(args.id);
+    const label = textArg(args.title) || textArg(args.query) || id || name;
+    return {
+      label: label.slice(0, 80),
+      ...(UUID_RE.test(id) ? { pageId: id } : {}),
+    };
+  } catch {
+    return { label: name };
+  }
+}
 
 export async function runAgentTool(
   deps: { rag: RagService; logger: Logger },
@@ -66,7 +114,14 @@ export async function runAgentTool(
   const cacheKey = `${name}:${rawArgs}`;
   const cached = ctx.cache.get(cacheKey);
   if (cached) {
-    return { ok: true, text: cached, label: labelOf(name, rawArgs) };
+    const meta = ctx.metaCache?.get(cacheKey);
+    const info = toolRunningInfo(name, rawArgs);
+    return {
+      ok: true,
+      text: cached,
+      label: meta?.label || info.label,
+      ...(meta?.pageId || info.pageId ? { pageId: meta?.pageId || info.pageId } : {}),
+    };
   }
   let args: Record<string, unknown> = {};
   try {
@@ -78,12 +133,25 @@ export async function runAgentTool(
     const outcome = await dispatch(deps, ctx, name, args);
     if (outcome.ok) {
       ctx.cache.set(cacheKey, outcome.text);
+      if (!ctx.metaCache) {
+        ctx.metaCache = new Map();
+      }
+      ctx.metaCache.set(cacheKey, {
+        label: outcome.label,
+        ...(outcome.pageId ? { pageId: outcome.pageId } : {}),
+      });
     }
     return outcome;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     deps.logger.warn(`agent tool ${name} failed: ${message}`);
-    return { ok: false, text: `这次调用失败：${message.slice(0, 200)}`, label: labelOf(name, rawArgs) };
+    const info = toolRunningInfo(name, rawArgs);
+    return {
+      ok: false,
+      text: `这次调用失败：${message.slice(0, 200)}`,
+      label: info.label,
+      ...(info.pageId ? { pageId: info.pageId } : {}),
+    };
   }
 }
 
@@ -113,7 +181,7 @@ async function dispatch(
     return { ok: true, text, label: query };
   }
   if (name === 'list_articles') {
-    const posts = await listDocs(deps.rag.wikiClient(), ctx.payload);
+    const posts = await listDocs(deps.rag.wikiClient(), ctx);
     const query = textArg(args.query).toLowerCase();
     const parentId = textArg(args.parent_id) || textArg(args.parentId);
     const limit = clampInt(args.limit, 100, 1, 500);
@@ -140,21 +208,24 @@ async function dispatch(
   }
   if (name === 'read_article') {
     const id = textArg(args.id);
-    if (!/^[0-9a-f-]{36}$/i.test(id)) {
+    if (!UUID_RE.test(id)) {
       return fail('read_article 需要合法的文章 id');
     }
     const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
-    const detail = await readDoc(deps.rag.wikiClient(), ctx.payload, id);
-    const body = editorJsToText(detail.post.body, detail.post.title, detail.post.summary);
-    const extras = await deps.rag.docExtrasForAgent({
-      appCode: requireBizCode(ctx.payload),
-      docId: id,
-    });
+    const [detail, extras, allDocs] = await Promise.all([
+      readDoc(deps.rag.wikiClient(), ctx.payload, id),
+      deps.rag.docExtrasForAgent({
+        appCode: requireBizCode(ctx.payload),
+        docId: id,
+      }),
+      listDocs(deps.rag.wikiClient(), ctx).catch(() => []),
+    ]);
+    const body = editorJsToMarkdown(detail.post.body, detail.post.title, detail.post.summary);
     const full = [body, extras ? `【附件和图片文字】\n${extras}` : ''].filter(Boolean).join('\n\n');
     const slice = full.slice(offset, offset + READ_PAGE);
     const next = offset + READ_PAGE < full.length ? offset + READ_PAGE : null;
     const parent = detail.ancestors.at(-1);
-    const children = (await listDocs(deps.rag.wikiClient(), ctx.payload))
+    const children = allDocs
       .filter((item) => item.parentId === id)
       .slice(0, 30)
       .map((item) => `《${item.title}》 ${item.id}`);
@@ -172,6 +243,7 @@ async function dispatch(
     return {
       ok: true,
       label: detail.post.title || id,
+      pageId: id,
       text: [
         `标题：${detail.post.title}`,
         parent ? `父页面：${parent.title} ${parent.id}` : '',
@@ -195,25 +267,34 @@ function rememberSources(ctx: AgentToolContext, hits: AgentRagSource[]) {
   }
 }
 
-async function listDocs(wiki: ClientProxy, payload: unknown) {
-  const raw = await lastValueFrom(
-    wiki
-      .send<{ posts?: unknown[] }>(MQTT_PATTERNS.WIKI_POST_FIND_ALL, {
-        ...sessionPayload(payload),
-        scope: 'mine',
-      })
-      .pipe(timeout(8000)),
-  );
-  return (raw?.posts ?? [])
-    .map((item) => {
-      const row = asRecord(item);
-      return {
-        id: String(row.id ?? ''),
-        title: String(row.title ?? ''),
-        parentId: typeof row.parentId === 'string' ? row.parentId : null,
-      };
-    })
-    .filter((item) => item.id);
+async function listDocs(wiki: ClientProxy, ctx: AgentToolContext): Promise<DocListItem[]> {
+  if (!ctx.docsCache) {
+    ctx.docsCache = lastValueFrom(
+      wiki
+        .send<{ posts?: unknown[] }>(MQTT_PATTERNS.WIKI_POST_FIND_ALL, {
+          ...sessionPayload(ctx.payload),
+          scope: 'mine',
+        })
+        .pipe(timeout(8000)),
+    )
+      .then((raw) =>
+        (raw?.posts ?? [])
+          .map((item) => {
+            const row = asRecord(item);
+            return {
+              id: String(row.id ?? ''),
+              title: String(row.title ?? ''),
+              parentId: typeof row.parentId === 'string' ? row.parentId : null,
+            };
+          })
+          .filter((item) => item.id),
+      )
+      .catch((err) => {
+        ctx.docsCache = undefined;
+        throw err;
+      });
+  }
+  return ctx.docsCache;
 }
 
 async function readDoc(wiki: ClientProxy, payload: unknown, id: string) {
@@ -244,12 +325,14 @@ async function readDoc(wiki: ClientProxy, payload: unknown, id: string) {
   };
 }
 
-/** 只把登录身份和业务码交给 wiki，不转发客户端带来的其它下划线字段。 */
+/** 只把登录身份、业务码和应用码交给 wiki，不转发客户端带来的其它下划线字段。 */
 export function sessionPayload(payload: unknown): Record<string, unknown> {
   const data = asRecord(payload);
+  const appCode = typeof data._appCode === 'string' ? data._appCode.trim() : '';
   return {
     _session: data._session,
     _bizCode: data._bizCode,
+    ...(appCode ? { _appCode: appCode } : {}),
   };
 }
 
@@ -283,13 +366,4 @@ function clampInt(value: unknown, fallback: number, min: number, max: number): n
 
 function fail(text: string): AgentToolOutcome {
   return { ok: false, text, label: text };
-}
-
-function labelOf(name: string, rawArgs: string): string {
-  try {
-    const args = JSON.parse(rawArgs) as Record<string, unknown>;
-    return textArg(args.query) || textArg(args.id) || textArg(args.parent_id) || name;
-  } catch {
-    return name;
-  }
 }

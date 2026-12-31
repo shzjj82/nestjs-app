@@ -13,6 +13,19 @@ import {
 } from '@app/common';
 import { DocumentEntity } from '../../entities';
 
+/** 从 rootId 往下收整棵子树的 id（含自己），深度封顶 64。 */
+export const SUBTREE_IDS_SQL = `WITH RECURSIVE sub AS (
+  SELECT id, 1 AS depth
+  FROM doc_documents
+  WHERE id = $1
+  UNION ALL
+  SELECT d.id, sub.depth + 1
+  FROM doc_documents d
+  INNER JOIN sub ON d.parent_id = sub.id
+  WHERE sub.depth < 64
+)
+SELECT id FROM sub`;
+
 /** 文档树：父子、slug、祖先可见性。读写都走这里，避免堆在服务类里。 */
 export class DocumentTree {
   constructor(
@@ -31,6 +44,15 @@ export class DocumentTree {
   }
 
   async collectSubtree(rootId: string): Promise<string[]> {
+    if (typeof this.posts.query === 'function') {
+      const rows = (await this.posts.query(SUBTREE_IDS_SQL, [
+        rootId,
+      ])) as Array<{ id: string }>;
+      if (rows.length) {
+        return Array.from(new Set(rows.map((row) => row.id)));
+      }
+      return [rootId];
+    }
     const kids = await this.posts.find({ where: { parentId: rootId } });
     const nested = await Promise.all(
       kids.map((kid) => this.collectSubtree(kid.id)),
@@ -114,6 +136,10 @@ export class DocumentTree {
   async wouldCreateCycle(pageId: string, newParentId: string) {
     if (pageId === newParentId) {
       return true;
+    }
+    if (typeof this.posts.query === 'function') {
+      const chain = await this.ancestorChain(newParentId);
+      return chain.some((node) => node.id === pageId);
     }
     let current: string | null = newParentId;
     const seen = new Set<string>();

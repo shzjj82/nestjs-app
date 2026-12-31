@@ -34,10 +34,15 @@ export async function searchChunks(
   const mineOnly = data.mineOnly === true;
   const minScore = resolveMinScore(data);
   const recallK = minScore === null ? topK : Math.min(100, topK * ragRecallFactor());
+  const presetTeamIds = Array.isArray(data._teamIds)
+    ? data._teamIds.filter((item): item is string => typeof item === 'string' && Boolean(item))
+    : null;
   const [teamIds, vector] = await Promise.all([
     mineOnly
       ? Promise.resolve([])
-      : readableTeamIds(deps.wiki, deps.redis, { accountId, appCode, bizCode: appCode }),
+      : presetTeamIds
+        ? Promise.resolve(presetTeamIds)
+        : readableTeamIds(deps.wiki, deps.redis, { accountId, appCode, bizCode: appCode }),
     deps.embedding.embedOne(query),
   ]);
   const params: unknown[] = [toVectorLiteral(vector), appCode, accountId, recallK, ragMinVersion()];
@@ -99,7 +104,7 @@ export async function searchChunksForChat(
     wiki: ClientProxy;
     redis: Redis;
   },
-  input: { payload: unknown; query: string; topK?: number },
+  input: { payload: unknown; query: string; topK?: number; disableMinScore?: boolean },
 ): Promise<AgentRagSource[]> {
   if (!deps.embedding.configured()) {
     return [];
@@ -109,6 +114,7 @@ export async function searchChunksForChat(
       ...asRecord(input.payload),
       query: input.query,
       topK: input.topK ?? 6,
+      ...(input.disableMinScore ? { disableMinScore: true } : {}),
     });
     return result.items;
   } catch (err) {
@@ -174,11 +180,33 @@ export async function searchDocsForAgent(
     return [];
   }
   const limit = Math.min(50, Math.max(1, Math.floor(input.limit ?? 10)));
+  const accountId = sessionAccountId(input.payload);
+  let sharedTeamIds: string[] | undefined;
+  if (accountId) {
+    try {
+      const appCode = requireBizCode(input.payload);
+      sharedTeamIds = await readableTeamIds(deps.wiki, deps.redis, {
+        accountId,
+        appCode,
+        bizCode: appCode,
+      });
+    } catch {
+      sharedTeamIds = undefined;
+    }
+  }
+  const sharedPayload = sharedTeamIds
+    ? { ...asRecord(input.payload), _teamIds: sharedTeamIds }
+    : input.payload;
   const [vectorHits, titleHits] = await Promise.all([
     deps.embedding.configured()
-      ? searchChunksForChat(deps, { payload: input.payload, query, topK: 8 })
+      ? searchChunksForChat(deps, {
+          payload: sharedPayload,
+          query,
+          topK: Math.min(20, limit),
+          disableMinScore: true,
+        })
       : Promise.resolve([]),
-    searchTitlesForAgent(deps, input.payload, query),
+    searchTitlesForAgent(deps, input.payload, query, sharedTeamIds),
   ]);
   const seen = new Set<string>();
   const out: AgentRagSource[] = [];
@@ -200,6 +228,7 @@ async function searchTitlesForAgent(
   deps: { db: DataSource; wiki: ClientProxy; redis: Redis; logger: Logger },
   payload: unknown,
   query: string,
+  presetTeamIds?: string[],
 ): Promise<AgentRagSource[]> {
   try {
     const appCode = requireBizCode(payload);
@@ -207,11 +236,13 @@ async function searchTitlesForAgent(
     if (!accountId) {
       return [];
     }
-    const teamIds = await readableTeamIds(deps.wiki, deps.redis, {
-      accountId,
-      appCode,
-      bizCode: appCode,
-    });
+    const teamIds =
+      presetTeamIds ??
+      (await readableTeamIds(deps.wiki, deps.redis, {
+        accountId,
+        appCode,
+        bizCode: appCode,
+      }));
     const params: unknown[] = [appCode, accountId, `%${query.replace(/[%_]/g, '')}%`, ragMinVersion()];
     let visibilitySql = `(visibility = 'public' OR author_id = $2)`;
     if (teamIds.length) {
@@ -278,6 +309,9 @@ export async function docExtrasForAgent(
 }
 
 function resolveMinScore(payload: Record<string, unknown>): number | null {
+  if (payload.disableMinScore === true) {
+    return null;
+  }
   const raw = payload.minScore;
   if (raw === undefined || raw === null || raw === '') {
     return ragMinScore();

@@ -270,11 +270,14 @@ export class DocumentsService {
       where: { appCode, parentId },
       order: { treeSort: 'ASC', createdAt: 'ASC' },
     });
-    const posts: DocPost[] = [];
-    for (const row of rows) {
-      posts.push(await this.toPost(row));
+    if (!rows.length) {
+      return [];
     }
-    return posts;
+    const categories = await this.categoryIndex(appCode);
+    return rows.map((row) => ({
+      ...this.toListItem(row, categories),
+      body: normalizeEditorDocument(row.body),
+    }));
   }
 
   /**

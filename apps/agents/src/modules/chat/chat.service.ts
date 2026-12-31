@@ -18,7 +18,7 @@ import { prepareTurn } from './material';
 import { callModel, isUpstreamError, iterateUpstream } from './model';
 import { ConversationsService } from '../conversations/conversations.service';
 import { AgentChatRunner } from './agent/runner';
-import { agentEnabled } from '../../ai/env';
+import { agentEnabled, agentReasoningEffort } from '../../ai/env';
 
 @Injectable()
 export class ChatService {
@@ -35,12 +35,20 @@ export class ChatService {
 
   status() {
     const rag = this.rag.status();
+    const deep = aiConfigured() && agentEnabled();
     return {
       enabled: aiConfigured(),
       model: aiModel(),
       rag: rag.enabled,
       embeddingModel: rag.embeddingModel,
-      deep: aiConfigured() && agentEnabled(),
+      deep,
+      clientTools: deep,
+      ...(deep
+        ? {
+            reasoningEfforts: ['low', 'high', 'max'] as const,
+            defaultReasoningEffort: agentReasoningEffort(),
+          }
+        : {}),
     };
   }
 

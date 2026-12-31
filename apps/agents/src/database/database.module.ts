@@ -17,6 +17,7 @@ import { CollapseMessageSources1760000004100 } from './migrations/1760000004100-
 import { OcrFormat1760000004200 } from './migrations/1760000004200-ocr-format';
 import { RagChunkStructure1760000004300 } from './migrations/1760000004300-rag-chunk-structure';
 import { ChatAgent1760000004400 } from './migrations/1760000004400-chat-agent';
+import { RagAppDocIndex1760000004500 } from './migrations/1760000004500-rag-app-doc-index';
 
 const sync = process.env.TYPEORM_SYNC === 'true';
 
@@ -44,6 +45,7 @@ const sync = process.env.TYPEORM_SYNC === 'true';
         OcrFormat1760000004200,
         RagChunkStructure1760000004300,
         ChatAgent1760000004400,
+        RagAppDocIndex1760000004500,
       ],
       logging: process.env.TYPEORM_LOGGING === 'true',
     }),

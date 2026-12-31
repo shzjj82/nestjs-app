@@ -145,25 +145,28 @@ export class DocumentsController {
     }
     const visibilityFilter =
       mode === 'any' ? 'any' : mode === 'feed' ? 'feed' : 'public-only';
-    const ancestors = await this.posts.listAncestors(post.id, includePrivate);
-    const { posts: siblings } = await this.posts.list({
-      appCode: post.appCode,
-      docKind: post.kind,
-      parentId: post.parentId ?? null,
-      visibilityFilter,
-      viewerId: sessionAuthorId,
-      readableTeamIds: grants.readable,
-      treeOrder: true,
-    });
-    const { posts: children } = await this.posts.list({
-      appCode: post.appCode,
-      docKind: post.kind,
-      parentId: post.id,
-      visibilityFilter,
-      viewerId: sessionAuthorId,
-      readableTeamIds: grants.readable,
-      treeOrder: true,
-    });
+    const [ancestors, { posts: siblings }, { posts: children }] =
+      await Promise.all([
+        this.posts.listAncestors(post.id, includePrivate),
+        this.posts.list({
+          appCode: post.appCode,
+          docKind: post.kind,
+          parentId: post.parentId ?? null,
+          visibilityFilter,
+          viewerId: sessionAuthorId,
+          readableTeamIds: grants.readable,
+          treeOrder: true,
+        }),
+        this.posts.list({
+          appCode: post.appCode,
+          docKind: post.kind,
+          parentId: post.id,
+          visibilityFilter,
+          viewerId: sessionAuthorId,
+          readableTeamIds: grants.readable,
+          treeOrder: true,
+        }),
+      ]);
     return {
       post,
       ancestors,

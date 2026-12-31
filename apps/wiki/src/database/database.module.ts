@@ -12,6 +12,7 @@ import { WikiShareFavorites1760000006000 } from './migrations/1760000006000-wiki
 import { WikiOpEvents1760000007000 } from './migrations/1760000007000-wiki-op-events';
 import { WikiTeamIdDefault1760000008000 } from './migrations/1760000008000-wiki-team-id-default';
 import { WikiUsage1760000009000 } from './migrations/1760000009000-wiki-usage';
+import { DocQueryIndexes1760000010000 } from './migrations/1760000010000-doc-query-indexes';
 
 const sync = process.env.TYPEORM_SYNC === 'true';
 
@@ -34,6 +35,7 @@ const sync = process.env.TYPEORM_SYNC === 'true';
         WikiOpEvents1760000007000,
         WikiTeamIdDefault1760000008000,
         WikiUsage1760000009000,
+        DocQueryIndexes1760000010000,
       ],
       logging: process.env.TYPEORM_LOGGING === 'true',
     }),

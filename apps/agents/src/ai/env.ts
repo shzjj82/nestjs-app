@@ -189,6 +189,18 @@ export function agentMaxPerAccount(): number {
   return positiveInt(process.env.AI_AGENT_MAX_PER_ACCOUNT, 2);
 }
 
+/** 深度问答默认推理等级：DeepSeek 原生支持 low / high / max，默认 high。 */
+export function agentReasoningEffort(): 'low' | 'high' | 'max' {
+  const raw = process.env.AI_AGENT_REASONING_EFFORT?.trim().toLowerCase();
+  if (raw === 'low' || raw === 'minimal') {
+    return 'low';
+  }
+  if (raw === 'max' || raw === 'xhigh' || raw === 'ultra') {
+    return 'max';
+  }
+  return 'high';
+}
+
 function positiveInt(raw: string | undefined, fallback: number): number {
   const n = Number(raw ?? fallback);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;

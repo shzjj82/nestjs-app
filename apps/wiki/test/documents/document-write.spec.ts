@@ -1,6 +1,9 @@
 import { RpcException } from '@nestjs/microservices';
 import type { DocPost } from '@app/common';
-import { DocumentTree } from '../../src/modules/documents/document-tree';
+import {
+  DocumentTree,
+  SUBTREE_IDS_SQL,
+} from '../../src/modules/documents/document-tree';
 import {
   DocumentWrite,
   type WriteInput,
@@ -59,6 +62,18 @@ function setup(rows: Row[], affected = 1) {
     }
     return chain;
   };
+  const subtree = (id: string): Array<{ id: string }> => {
+    const out: Array<{ id: string }> = [];
+    const visit = (cur: string) => {
+      if (!byId.has(cur)) return;
+      out.push({ id: cur });
+      for (const item of byId.values()) {
+        if (item.parentId === cur) visit(item.id);
+      }
+    };
+    visit(id);
+    return out;
+  };
   const update = jest.fn(
     async (where: { id: unknown }, patch: Partial<DocPost>) => {
       const ids =
@@ -77,7 +92,8 @@ function setup(rows: Row[], affected = 1) {
     save: async (value: DocPost) =>
       void byId.set(value.id, { ...value, updatedAt: BASE }),
     update,
-    query: async (_sql: string, [id]: string[]) => ancestors(id),
+    query: async (sql: string, [id]: string[]) =>
+      sql === SUBTREE_IDS_SQL ? subtree(id) : ancestors(id),
     find: async ({
       where,
     }: {

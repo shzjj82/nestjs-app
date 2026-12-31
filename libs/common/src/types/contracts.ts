@@ -412,6 +412,28 @@ export type AgentChatAttachment =
 
 export type AgentChatMode = 'fast' | 'deep';
 
+export type AgentReasoningEffort = 'low' | 'high' | 'max';
+
+export interface AgentClientToolSpec {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface AgentClientToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface AgentClientToolResult {
+  id: string;
+  content: string;
+  status: 'done' | 'error' | 'denied';
+  label?: string;
+  pageId?: string;
+}
+
 export interface AgentChatInput {
   messages: Array<{ role: AgentChatRole; content: string }>;
   attachments?: AgentChatAttachment[];
@@ -426,12 +448,18 @@ export interface AgentChatInput {
   ragTopK?: number;
   /** 只有显式 deep 才走思考和多步只读工具；缺省或 fast 保持原流程 */
   mode?: AgentChatMode;
+  /** 深度模式的推理等级（DeepSeek 支持 low / high / max），缺省用服务端默认配置 */
+  reasoningEffort?: AgentReasoningEffort;
   /** 当前打开的文章，深度模式用来理解「这篇」 */
   pageId?: string;
   timeZone?: string;
   locale?: string;
   /** 重新回答上一轮：回放时丢掉上一轮助手内容，并替换那条助手消息 */
   regenerate?: boolean;
+  /** 客户端注册的原生函数工具（如写入类 MCP），与服务端只读工具一起供模型调用 */
+  clientTools?: AgentClientToolSpec[];
+  /** 续跑上一轮暂停的客户端工具执行结果 */
+  toolResults?: AgentClientToolResult[];
 }
 
 /** 会话详情里给界面看的步骤。不含工具返回的全文。 */
@@ -439,7 +467,20 @@ export type AgentStepSummary = {
   id: string;
   tool: string;
   label: string;
-  status: 'running' | 'done' | 'error';
+  status: 'running' | 'done' | 'error' | 'denied';
+  pageId?: string;
+};
+
+export type AgentTimelineItem =
+  | { kind: 'reasoning'; text: string }
+  | { kind: 'note'; text: string }
+  | { kind: 'step'; step: AgentStepSummary };
+
+export type AgentPendingState = {
+  calls: AgentClientToolCall[];
+  usedSteps: number;
+  durationMs: number;
+  segment?: number;
 };
 
 /** 深度模式落库的过程记录，供下一轮原样回放。 */
@@ -448,6 +489,16 @@ export type AgentTurnTrace = {
   steps: AgentStepSummary[];
   /** 本轮模型消息和工具结果，不含最终给用户看的正文 */
   messages: unknown[];
+  /** 按发生顺序记录的思考、进展与步骤，用于前端与历史会话还原 */
+  timeline?: AgentTimelineItem[];
+  /** 服务端处理本轮的累计耗时（毫秒），不含等待客户端执行时间 */
+  durationMs?: number;
+  /** 暂停等待客户端执行工具时的状态 */
+  pending?: AgentPendingState | null;
+  /** 暂停前已收集的知识库引用，续跑时合并 */
+  sources?: AgentRagSource[];
+  /** 最后一步的思考内容，供多轮回放时避免重复叠加整轮思考 */
+  finalReasoning?: string;
 };
 
 export interface AgentConversationInfo {
@@ -467,6 +518,8 @@ export interface AgentConversationMessageInfo {
   /** 深度模式的思考摘要，历史会话用来恢复过程面板 */
   reasoning?: string;
   steps?: AgentStepSummary[];
+  timeline?: AgentTimelineItem[];
+  durationMs?: number;
 }
 
 export interface AgentConversationDetail extends AgentConversationInfo {
@@ -559,5 +612,8 @@ export type AgentChatStreamEvent =
       usageRecorded?: boolean;
       steps?: AgentStepSummary[];
       reasoning?: string;
+      timeline?: AgentTimelineItem[];
+      durationMs?: number;
+      toolCalls?: AgentClientToolCall[];
     }
   | { error: string };

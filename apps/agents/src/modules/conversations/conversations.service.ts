@@ -105,7 +105,9 @@ export class ConversationsService {
 
   async loadHistory(conversationId: string): Promise<NormalizedMessage[]> {
     const rows = await this.messages.find({
+      select: ['id', 'role', 'content', 'createdAt'],
       where: { conversationId },
+      order: { createdAt: 'ASC' },
     });
     return sanitizeChatHistory(
       rows
@@ -277,6 +279,14 @@ export class ConversationsService {
   }
 
   private toMessage(row: ConversationMessageEntity): AgentConversationMessageInfo {
+    const timeline =
+      Array.isArray(row.trace?.timeline) && row.trace.timeline.length
+        ? row.trace.timeline
+        : undefined;
+    const durationMs =
+      typeof row.trace?.durationMs === 'number' && row.trace.durationMs > 0
+        ? row.trace.durationMs
+        : undefined;
     return {
       id: row.id,
       role: row.role,
@@ -286,6 +296,8 @@ export class ConversationsService {
       createdAt: row.createdAt.toISOString(),
       ...(row.trace?.reasoning ? { reasoning: row.trace.reasoning.slice(0, 4000) } : {}),
       ...(row.trace?.steps?.length ? { steps: row.trace.steps } : {}),
+      ...(timeline ? { timeline } : {}),
+      ...(durationMs ? { durationMs } : {}),
     };
   }
 

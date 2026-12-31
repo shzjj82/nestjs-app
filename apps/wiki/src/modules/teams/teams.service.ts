@@ -236,15 +236,44 @@ export class TeamsService implements OnModuleInit {
     return this.toMember(target, accounts.get(target.accountId));
   }
 
+  private readonly membershipCache = new Map<
+    string,
+    { expiresAt: number; items: Array<{ teamId: string; role: TeamRole }> }
+  >();
+  private readonly membershipInflight = new Map<
+    string,
+    Promise<Array<{ teamId: string; role: TeamRole }>>
+  >();
+
   async memberships(scope: Pick<TeamScope, 'accountId' | 'appCode' | 'bizCode'>) {
-    const rows = await this.membershipRows({
-      accountId: scope.accountId,
-      appCode: normalizeAppCode(scope.appCode),
-      bizCode: scope.bizCode,
-    });
-    return {
-      items: rows.map((row) => ({ teamId: row.teamId, role: row.role })),
-    };
+    const appCode = normalizeAppCode(scope.appCode);
+    const cacheKey = `${scope.accountId}:${appCode}:${scope.bizCode}`;
+    const now = Date.now();
+    const hit = this.membershipCache.get(cacheKey);
+    if (hit && hit.expiresAt > now) {
+      return { items: [...hit.items] };
+    }
+    let pending = this.membershipInflight.get(cacheKey);
+    if (!pending) {
+      pending = this.membershipRows({
+        accountId: scope.accountId,
+        appCode,
+        bizCode: scope.bizCode,
+      })
+        .then((rows) => {
+          const items = rows.map((row) => ({ teamId: row.teamId, role: row.role }));
+          this.membershipCache.set(cacheKey, {
+            expiresAt: Date.now() + 15_000,
+            items,
+          });
+          return items;
+        })
+        .finally(() => {
+          this.membershipInflight.delete(cacheKey);
+        });
+      this.membershipInflight.set(cacheKey, pending);
+    }
+    return { items: [...(await pending)] };
   }
 
   /** 查询团队全部成员的 accountId，用于文档变更实时通知 */
@@ -285,6 +314,11 @@ export class TeamsService implements OnModuleInit {
     const scopes = [{ accountId, appCode, bizCode }];
     if (appCode !== bizCode) {
       scopes.push({ accountId, appCode: bizCode, bizCode });
+    }
+    for (const scope of scopes) {
+      const key = `${scope.accountId}:${normalizeAppCode(scope.appCode)}:${scope.bizCode}`;
+      this.membershipCache.delete(key);
+      this.membershipInflight.delete(key);
     }
     try {
       for (const scope of scopes) {

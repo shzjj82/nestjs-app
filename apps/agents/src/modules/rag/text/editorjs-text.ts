@@ -208,3 +208,192 @@ function tableBlockText(data: Record<string, unknown>): string {
     .replace('【表：表格】', '【表格】')
     .replace('【表：表格 · ', '【表格 · ');
 }
+
+/** 面向深度问答阅读和改写的轻量 Markdown 导出：保留标题、列表、代码块、表格和待办状态。 */
+export function editorJsToMarkdown(
+  body: unknown,
+  title = '',
+  summary = '',
+): string {
+  const parts: string[] = [];
+  if (summary.trim()) {
+    parts.push(`> ${summary.trim()}`);
+  }
+  const doc = asEditorDoc(body);
+  for (const block of doc.blocks ?? []) {
+    const md = blockToMarkdown(block);
+    if (md) {
+      parts.push(md);
+    }
+  }
+  const rendered = parts
+    .join('\n\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (rendered) {
+    return rendered;
+  }
+  return title.trim();
+}
+
+function blockToMarkdown(block: EditorJsBlock): string {
+  const data = block.data ?? {};
+  switch (block.type) {
+    case 'header': {
+      const level = Math.min(6, Math.max(1, Math.floor(Number(data.level) || 2)));
+      const text = stripHtml(String(data.text ?? '')).trim();
+      return text ? `${'#'.repeat(level)} ${text}` : '';
+    }
+    case 'paragraph':
+      return stripHtml(String(data.text ?? '')).trim();
+    case 'quote': {
+      const text = stripHtml(String(data.text ?? '')).trim();
+      const caption = stripHtml(String(data.caption ?? '')).trim();
+      if (!text) {
+        return '';
+      }
+      const quoted = text
+        .split('\n')
+        .map((line) => `> ${line}`)
+        .join('\n');
+      return caption ? `${quoted}\n> — ${caption}` : quoted;
+    }
+    case 'list': {
+      const ordered = data.style === 'ordered';
+      const items = Array.isArray(data.items) ? data.items : [];
+      return formatMarkdownList(items, ordered, 0);
+    }
+    case 'checklist': {
+      const items = Array.isArray(data.items) ? data.items : [];
+      return items
+        .map((item) => {
+          if (!item || typeof item !== 'object') {
+            return '';
+          }
+          const rec = item as { text?: unknown; checked?: unknown };
+          const text = stripHtml(String(rec.text ?? '')).trim();
+          return text ? `- [${rec.checked ? 'x' : ' '}] ${text}` : '';
+        })
+        .filter(Boolean)
+        .join('\n');
+    }
+    case 'todo': {
+      const items = Array.isArray(data.items) ? data.items : [];
+      return items
+        .map((item) => {
+          if (!item || typeof item !== 'object') {
+            return '';
+          }
+          const rec = item as {
+            text?: unknown;
+            status?: unknown;
+            done?: unknown;
+            start?: unknown;
+            end?: unknown;
+          };
+          const text = stripHtml(String(rec.text ?? '')).trim();
+          const start = String(rec.start ?? '').trim();
+          const end = String(rec.end ?? '').trim();
+          if (!text && !start && !end) {
+            return '';
+          }
+          const status =
+            rec.status === 'pending' ||
+            rec.status === 'in_progress' ||
+            rec.status === 'done' ||
+            rec.status === 'cancelled'
+              ? rec.status
+              : rec.done
+                ? 'done'
+                : 'pending';
+          const mark = status === 'done' ? 'x' : status === 'cancelled' ? '-' : ' ';
+          const range = start || end ? ` (${start || '?'}–${end || '?'})` : '';
+          return `- [${mark}] ${text}${range}`;
+        })
+        .filter(Boolean)
+        .join('\n');
+    }
+    case 'code': {
+      const code = String(data.code ?? '').trimEnd();
+      if (!code) {
+        return '';
+      }
+      const lang = String(data.language ?? data.lang ?? '').trim().replace(/[^a-zA-Z0-9_+-]/g, '');
+      return `\`\`\`${lang}\n${code}\n\`\`\``;
+    }
+    case 'table':
+      return tableBlockMarkdown(data);
+    case 'delimiter':
+      return '---';
+    case 'toggle': {
+      const summary = stripHtml(String(data.summary ?? data.title ?? '')).trim();
+      const body = stripHtml(String(data.text ?? data.body ?? '')).trim();
+      return [summary ? `### ${summary}` : '', body].filter(Boolean).join('\n\n');
+    }
+    case 'image': {
+      const file = asRecord(data.file);
+      const caption = stripHtml(String(data.caption ?? '')).trim();
+      const url = String(file?.url ?? data.url ?? '').trim();
+      if (!url) {
+        return caption;
+      }
+      return `![${caption}](${url})`;
+    }
+    default:
+      return blockToText(block);
+  }
+}
+
+function formatMarkdownList(items: unknown[], ordered: boolean, depth: number): string {
+  const indent = '  '.repeat(depth);
+  const lines: string[] = [];
+  items.forEach((item, index) => {
+    const prefix = ordered ? `${index + 1}. ` : '- ';
+    if (typeof item === 'string') {
+      const text = stripHtml(item).trim();
+      if (text) {
+        lines.push(`${indent}${prefix}${text}`);
+      }
+      return;
+    }
+    if (item && typeof item === 'object') {
+      const rec = item as { content?: unknown; items?: unknown[] };
+      const text = stripHtml(String(rec.content ?? '')).trim();
+      if (text) {
+        lines.push(`${indent}${prefix}${text}`);
+      }
+      if (Array.isArray(rec.items) && rec.items.length) {
+        const child = formatMarkdownList(rec.items, ordered, depth + 1);
+        if (child) {
+          lines.push(child);
+        }
+      }
+    }
+  });
+  return lines.join('\n');
+}
+
+function tableBlockMarkdown(data: Record<string, unknown>): string {
+  const content = Array.isArray(data.content) ? data.content : [];
+  const rows = content
+    .filter((row): row is unknown[] => Array.isArray(row))
+    .map((row) => row.map((cell) => tableCell(cell).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')));
+  if (!rows.length) {
+    return '';
+  }
+  const cols = Math.max(...rows.map((row) => row.length));
+  if (cols <= 0) {
+    return '';
+  }
+  const pad = (row: string[]) =>
+    Array.from({ length: cols }, (_, i) => row[i] ?? '');
+  const withHeadings = data.withHeadings !== false;
+  const header = withHeadings ? pad(rows[0]) : Array.from({ length: cols }, (_, i) => `列${i + 1}`);
+  const body = (withHeadings ? rows.slice(1) : rows).map(pad);
+  const sep = Array.from({ length: cols }, () => '---');
+  return [
+    `| ${header.join(' | ')} |`,
+    `| ${sep.join(' | ')} |`,
+    ...body.map((row) => `| ${row.join(' | ')} |`),
+  ].join('\n');
+}
