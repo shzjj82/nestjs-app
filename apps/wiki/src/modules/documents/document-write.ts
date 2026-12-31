@@ -20,7 +20,7 @@ import {
   type EditorJsDocument,
 } from '@app/common';
 import { DocumentEntity } from '../../entities';
-import { DocumentTree } from './document-tree';
+import { DocumentTree, nextVersionDate } from './document-tree';
 
 export type WriteInput = {
   appCode: string;
@@ -41,6 +41,8 @@ export type WriteInput = {
   teamId?: string | null;
   /** 这次修改依据的版本，即读到的 updatedAt。不传就不检查，兼容旧客户端。 */
   baseUpdatedAt?: Date;
+  /** 同一版本的毫秒时间戳，优先于 baseUpdatedAt。 */
+  baseVersion?: number;
 };
 
 /** 依据的版本已经不是最新。HTTP 409，编辑器据此取最新内容合并后重试。 */
@@ -156,10 +158,8 @@ export class DocumentWrite {
       input.authorId ?? undefined,
       writableTeamIds,
     );
-    if (
-      input.baseUpdatedAt &&
-      input.baseUpdatedAt.getTime() !== new Date(existing.updatedAt).getTime()
-    ) {
+    const base = expectedBase(input);
+    if (base && base.getTime() !== new Date(existing.updatedAt).getTime()) {
       rpcFail(409, VERSION_CONFLICT, VERSION_CONFLICT);
     }
     // 旧文无作者时，首次由当前用户认领
@@ -231,9 +231,7 @@ export class DocumentWrite {
     );
     const result = await this.host.posts.update(
       // 检查和写入是同一条 SQL，两个人同时保存也只有一个能成功
-      input.baseUpdatedAt
-        ? { id, updatedAt: sameVersion(input.baseUpdatedAt) }
-        : { id },
+      base ? { id, updatedAt: sameVersion(base) } : { id },
       {
         slug: await this.host.tree.uniqueSlug(
           appCode,
@@ -257,11 +255,11 @@ export class DocumentWrite {
         teamId,
         visibility,
         publishedAt,
-        updatedAt: () => 'CURRENT_TIMESTAMP',
+        updatedAt: nextVersionDate(existing),
       },
     );
     const updated = await this.host.findById(id);
-    if (updated && input.baseUpdatedAt && result.affected === 0) {
+    if (updated && base && result.affected === 0) {
       rpcFail(409, VERSION_CONFLICT, VERSION_CONFLICT);
     }
     if (updated && teamId !== existing.teamId) {
@@ -427,7 +425,7 @@ export class DocumentWrite {
           teamId,
           visibility,
           publishedAt,
-          updatedAt: () => 'CURRENT_TIMESTAMP',
+          updatedAt: nextVersionDate(child),
         },
       );
       if (teamId !== currentTeamId) {
@@ -477,6 +475,19 @@ export class DocumentWrite {
       return ids;
     });
   }
+}
+
+function expectedBase(
+  input: Pick<WriteInput, 'baseVersion' | 'baseUpdatedAt'>,
+): Date | undefined {
+  const version = input.baseVersion;
+  if (typeof version === 'number' && Number.isFinite(version) && version > 0) {
+    const date = new Date(Math.trunc(version));
+    if (!Number.isNaN(date.getTime())) {
+      return date;
+    }
+  }
+  return input.baseUpdatedAt;
 }
 
 /** 客户端拿到的时间只到毫秒，库里到微秒，所以按同一毫秒比较。 */

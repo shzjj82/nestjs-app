@@ -175,6 +175,7 @@ export class AccountsService {
       const rows = roleRows.filter((row) => row.accountId === account.id && row.role);
       return {
         id: account.id,
+        userId: account.userId,
         type: account.type,
         identifier: account.identifier,
         status: account.status,

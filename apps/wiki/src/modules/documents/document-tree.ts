@@ -80,7 +80,7 @@ export class DocumentTree {
     }
     await this.posts.update(
       { id: parentId },
-      { body: body as never, updatedAt: () => 'CURRENT_TIMESTAMP' },
+      { body: body as never, updatedAt: nextVersionDate(parent) },
     );
     return this.findById(parentId);
   }
@@ -96,7 +96,7 @@ export class DocumentTree {
     }
     await this.posts.update(
       { id: parentId },
-      { body: body as never, updatedAt: () => 'CURRENT_TIMESTAMP' },
+      { body: body as never, updatedAt: nextVersionDate(parent) },
     );
   }
 
@@ -186,4 +186,14 @@ export class DocumentTree {
     const chain = await this.ancestorChain(postId);
     return privateAncestorBlocks(chain, viewerId, readableTeamIds);
   }
+}
+
+/** 保证每次写入的毫秒时间戳版本严格大于上一版 */
+export function nextVersionDate(
+  previous: Pick<DocPost, 'updatedAt' | 'version'>,
+): Date {
+  const prev = Number.isFinite(previous.version)
+    ? previous.version
+    : new Date(previous.updatedAt).getTime();
+  return new Date(Math.max(Date.now(), (Number.isFinite(prev) ? prev : 0) + 1));
 }

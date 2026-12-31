@@ -6,6 +6,7 @@ import { CategoriesModule } from '../categories/categories.module';
 import { DocumentEntity } from '../../entities';
 import { OpLogModule } from '../oplog/op-log.module';
 import { TeamsModule } from '../teams/teams.module';
+import { DocumentRealtimePush } from './document-realtime-push';
 import { DocumentsController } from './documents.controller';
 import { DocumentsService } from './documents.service';
 import { TeamAccess } from './team-access';
@@ -32,11 +33,12 @@ import { WorkspaceRead } from './workspace-read';
   controllers: [DocumentsController],
   providers: [
     DocumentsService,
+    DocumentRealtimePush,
     TeamAccess,
     RagIndexNotify,
     TodoPageCleanup,
     WorkspaceRead,
   ],
-  exports: [DocumentsService, TeamAccess, WorkspaceRead, RagIndexNotify],
+  exports: [DocumentsService, DocumentRealtimePush, TeamAccess, WorkspaceRead, RagIndexNotify],
 })
 export class DocumentsModule {}

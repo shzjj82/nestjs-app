@@ -86,6 +86,7 @@ export class DocumentsService {
       publishedAt: row.publishedAt?.toISOString() ?? null,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
+      version: row.updatedAt.getTime(),
     };
   }
 

@@ -8,6 +8,7 @@ export type AccountType = 'password' | 'wechat_mp' | 'alipay_mp';
 
 export interface UserAccountInfo {
   id: string;
+  userId?: string;
   type: AccountType;
   identifier: string;
   status: number;

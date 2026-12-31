@@ -26,6 +26,8 @@ export type DocPost = {
   publishedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /** 毫秒时间戳版本，每次写入单调递增，用于并发检测和实时同步 */
+  version: number;
 };
 
 export type DocPostListItem = Omit<DocPost, 'body'>;

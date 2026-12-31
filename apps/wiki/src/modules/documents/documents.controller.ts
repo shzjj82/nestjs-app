@@ -25,6 +25,7 @@ import {
 } from '@app/common';
 import { OpLogService } from '../oplog/op-log.service';
 import { removedAttachmentKeys } from '@app/common';
+import { DocumentRealtimePush } from './document-realtime-push';
 import { DocumentsService } from './documents.service';
 import { RagIndexNotify } from '@app/common';
 import { TeamAccess } from './team-access';
@@ -42,6 +43,7 @@ import {
 export class DocumentsController {
   constructor(
     private readonly posts: DocumentsService,
+    private readonly realtime: DocumentRealtimePush,
     private readonly teamAccess: TeamAccess,
     private readonly rag: RagIndexNotify,
     private readonly todoPages: TodoPageCleanup,
@@ -196,6 +198,7 @@ export class DocumentsController {
         teamId: post.teamId,
       },
     });
+    void this.notifyChanged('created', post, payload);
     return { post };
   }
 
@@ -229,6 +232,7 @@ export class DocumentsController {
         bodyChanged: before.body !== post.body,
       },
     });
+    void this.notifyChanged('updated', post, payload, [before.teamId]);
     return { post };
   }
 
@@ -238,6 +242,8 @@ export class DocumentsController {
     const id = requireUuid(payload.id, 'id');
     const before = await this.requireInBiz(payload);
     const grants = await this.grants(payload);
+    // 删掉之后查不到祖先，先记下继承来的团队
+    const teamIds = await this.posts.lineageTeamIds(before.id, before.teamId);
     const deletedIds = await this.posts.remove(
       id,
       authorAccountId(payload),
@@ -261,6 +267,20 @@ export class DocumentsController {
         deletedCount: deletedIds.length,
       },
     });
+    const deletedAt = new Date(Math.max(Date.now(), before.version + 1));
+    for (const deletedId of deletedIds) {
+      void this.realtime.notify(
+        'deleted',
+        {
+          ...before,
+          id: deletedId,
+          version: deletedAt.getTime(),
+          updatedAt: deletedAt.toISOString(),
+        },
+        payload,
+        teamIds,
+      );
+    }
     return null;
   }
 
@@ -277,6 +297,7 @@ export class DocumentsController {
     this.rag.index(result.post as DocPost);
     this.rag.index(result.parent as DocPost);
     const child = result.post as DocPost;
+    const parent = result.parent as DocPost;
     void this.opLogs.writeFromPayload(payload, {
       action: 'document.create_child',
       resourceType: 'document',
@@ -287,13 +308,15 @@ export class DocumentsController {
         slug: child.slug,
       },
     });
+    void this.notifyChanged('created', child, payload);
+    void this.notifyChanged('updated', parent, payload);
     return result;
   }
 
   @MessagePattern(sharePattern(MQTT_GROUPS.WIKI, MQTT_PATTERNS.WIKI_POST_REPARENT))
   @ApiDoc({ name: '移动文档', description: '调整父文档与排序' })
   async reparent(payload: Record<string, unknown>) {
-    await this.requireInBiz(payload);
+    const before = await this.requireInBiz(payload);
     const grants = await this.grants(payload);
     const parentId = optionalUuid(payload.parentId, 'parentId') ?? null;
     const id = requireUuid(payload.id, 'id');
@@ -317,7 +340,28 @@ export class DocumentsController {
       title: result.child.title,
       payload: { parentId },
     });
+    void this.notifyChanged('updated', result.child, payload, [before.teamId]);
+    if (result.oldParent) {
+      void this.notifyChanged('updated', result.oldParent, payload);
+    }
+    if (result.newParent) {
+      void this.notifyChanged('updated', result.newParent, payload);
+    }
     return result;
+  }
+
+  /** 推给作者和团队成员；旧的子页面可能没写 teamId，要沿祖先找团队。 */
+  private async notifyChanged(
+    action: 'created' | 'updated',
+    post: DocPost,
+    payload: Record<string, unknown>,
+    extraTeamIds: readonly (string | null)[] = [],
+  ) {
+    const inherited =
+      !post.teamId && post.parentId
+        ? await this.posts.lineageTeamIds(post.id).catch(() => [])
+        : [];
+    await this.realtime.notify(action, post, payload, [...extraTeamIds, ...inherited]);
   }
 
   /** 按 id 操作的文档必须属于当前业务，否则按不存在处理 */
@@ -387,6 +431,7 @@ export class DocumentsController {
     authorId?: string | null;
     teamId?: string | null;
     baseUpdatedAt?: Date;
+    baseVersion?: number;
   } {
     const title = requiredString(payload.title, 'title');
     assertMaxLength(title, DOC_TITLE_MAX, 'title');
@@ -425,6 +470,7 @@ export class DocumentsController {
       authorId: authorAccountId(payload),
       teamId: parseTeamId(payload.teamId),
       baseUpdatedAt: parseBaseUpdatedAt(payload.baseUpdatedAt),
+      baseVersion: parseBaseVersion(payload.baseVersion),
     };
   }
 
@@ -485,6 +531,17 @@ function parseBaseUpdatedAt(raw: unknown): Date | undefined {
     rpcFail(400, 'baseUpdatedAt 无效');
   }
   return date;
+}
+
+/** 毫秒时间戳版本；无效时忽略，退回 baseUpdatedAt。 */
+function parseBaseVersion(raw: unknown): number | undefined {
+  const value =
+    typeof raw === 'number'
+      ? raw
+      : typeof raw === 'string' && raw.trim()
+        ? Number(raw)
+        : NaN;
+  return Number.isFinite(value) && value > 0 ? Math.trunc(value) : undefined;
 }
 
 function parseTeamId(raw: unknown): string | null | undefined {

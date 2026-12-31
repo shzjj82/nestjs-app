@@ -247,6 +247,30 @@ export class TeamsService implements OnModuleInit {
     };
   }
 
+  /** 查询团队全部成员的 accountId，用于文档变更实时通知 */
+  async memberAccountIds(teamId: string): Promise<string[]> {
+    if (!teamId) {
+      return [];
+    }
+    const rows = await this.members.find({
+      select: { accountId: true },
+      where: { teamId },
+    });
+    return [...new Set(rows.map((row) => row.accountId).filter(Boolean))];
+  }
+
+  /** 把一组 accountId 映射为网关 WebSocket 订阅所用的 userId */
+  async resolveUserIds(accountIds: readonly string[]): Promise<string[]> {
+    const accounts = await this.loadAccounts([...accountIds]);
+    const out = new Set<string>();
+    for (const info of accounts.values()) {
+      if (info.userId) {
+        out.add(info.userId);
+      }
+    }
+    return [...out];
+  }
+
   private membershipRows(scope: TeamScope) {
     return queryMemberships(this.members, scope);
   }
